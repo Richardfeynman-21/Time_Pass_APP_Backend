@@ -1,0 +1,770 @@
+use std::collections::HashMap;
+
+use axum::{
+    extract::{Path, Query, State},
+    http::StatusCode,
+    routing::get,
+    Json, Router,
+};
+use chrono::{DateTime, Utc};
+use rand::Rng;
+use serde::{Deserialize, Serialize};
+use sqlx::{FromRow, PgPool};
+use uuid::Uuid;
+
+use crate::{
+    error::{AppError, AppResult},
+    middleware::{anti_doxx::validate_no_doxx, auth::AuthUser},
+    modules::{
+        feed::{fetch_single_post_row, hydrate_feed_posts, FeedPostDto},
+        notifications::{enqueue_fcm_push, FcmPushRequest},
+    },
+    pagination::{clamp_limit, Cursor, PaginatedResponse},
+    state::AppState,
+    utils::{compute_hot_score, format_at_handle, format_time_ago},
+};
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/confessions", get(list_confessions).post(create_confession))
+        .route("/confessions/{confession_id}", get(get_confession))
+        .route(
+            "/confessions/{confession_id}/guesses",
+            get(list_guesses).post(create_guess),
+        )
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ConfessionGuessDto {
+    pub id: Uuid,
+    pub alias: String,
+    pub guess_text: String,
+    pub time_ago: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ConfessionItemDto {
+    pub id: Uuid,
+    pub number: i32,
+    pub author_handle: String,
+    pub gender_label: String,
+    pub time_ago: String,
+    pub body: String,
+    pub hostel_clue: String,
+    pub first_letter_clue: String,
+    pub branch_clue: String,
+    pub custom_clues: Option<Vec<String>>,
+    pub post_without_clues: bool,
+    pub guess_count: i32,
+    pub guesses: Vec<ConfessionGuessDto>,
+    pub is_featured: bool,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct ConfessionRow {
+    id: Uuid,
+    number: i32,
+    body: String,
+    hostel_clue: String,
+    first_letter_clue: String,
+    branch_clue: String,
+    custom_clues: Option<Vec<String>>,
+    post_without_clues: bool,
+    gender_label: String,
+    guess_count: i32,
+    is_featured: bool,
+    created_at: DateTime<Utc>,
+    author_handle: Option<String>,
+    anonymous_confession_mode: bool,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct GuessRow {
+    id: Uuid,
+    confession_id: Uuid,
+    alias_number: i32,
+    guess_text: String,
+    created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CachedConfessionEntry {
+    pub row: ConfessionRow,
+    pub guesses: Vec<GuessRow>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CachedConfessionsPage {
+    pub entries: Vec<CachedConfessionEntry>,
+}
+
+const CONFESSIONS_CACHE_FETCH_LIMIT: i64 = 21;
+
+#[derive(Debug, Deserialize)]
+struct PaginationQuery {
+    cursor: Option<String>,
+    limit: Option<i64>,
+}
+
+fn map_guess_dto(g: &GuessRow) -> ConfessionGuessDto {
+    ConfessionGuessDto {
+        id: g.id,
+        alias: format!("#Alias{}", g.alias_number),
+        guess_text: g.guess_text.clone(),
+        time_ago: format_time_ago(g.created_at),
+    }
+}
+
+async fn fetch_top_guesses_by_confession(
+    db: &PgPool,
+    conf_ids: &[Uuid],
+) -> AppResult<HashMap<Uuid, Vec<GuessRow>>> {
+    let mut guesses_by_conf: HashMap<Uuid, Vec<GuessRow>> = HashMap::new();
+    if conf_ids.is_empty() {
+        return Ok(guesses_by_conf);
+    }
+
+    let guess_rows: Vec<GuessRow> = sqlx::query_as(
+        r#"
+        SELECT id, confession_id, alias_number, guess_text, created_at
+        FROM (
+            SELECT
+                g.id, g.confession_id, g.alias_number, g.guess_text, g.created_at,
+                ROW_NUMBER() OVER (PARTITION BY g.confession_id ORDER BY g.created_at DESC, g.id DESC) AS rn
+            FROM confession_guesses g
+            WHERE g.confession_id = ANY($1)
+        ) sub
+        WHERE rn <= 5
+        ORDER BY created_at DESC, id DESC
+        "#,
+    )
+    .bind(conf_ids)
+    .fetch_all(db)
+    .await?;
+
+    for g in guess_rows {
+        guesses_by_conf.entry(g.confession_id).or_default().push(g);
+    }
+
+    Ok(guesses_by_conf)
+}
+
+async fn fetch_confessions_page_1(db: &PgPool) -> AppResult<CachedConfessionsPage> {
+    let rows: Vec<ConfessionRow> = sqlx::query_as(
+        r#"
+        SELECT
+            c.id, c.number, c.body, c.hostel_clue, c.first_letter_clue, c.branch_clue,
+            c.custom_clues, c.post_without_clues, c.gender_label, c.guess_count,
+            c.is_featured, c.created_at,
+            u.handle AS author_handle, u.anonymous_confession_mode
+        FROM confessions c
+        JOIN users u ON u.id = c.author_id
+        WHERE NOT c.is_hidden
+        ORDER BY c.created_at DESC, c.id DESC
+        LIMIT $1
+        "#,
+    )
+    .bind(CONFESSIONS_CACHE_FETCH_LIMIT)
+    .fetch_all(db)
+    .await?;
+
+    let conf_ids: Vec<Uuid> = rows.iter().map(|c| c.id).collect();
+    let mut guesses_by_conf = fetch_top_guesses_by_confession(db, &conf_ids).await?;
+
+    let entries = rows
+        .into_iter()
+        .map(|row| {
+            let guesses = guesses_by_conf.remove(&row.id).unwrap_or_default();
+            CachedConfessionEntry { row, guesses }
+        })
+        .collect();
+
+    Ok(CachedConfessionsPage { entries })
+}
+
+async fn list_confessions(
+    _auth: AuthUser,
+    State(state): State<AppState>,
+    Query(q): Query<PaginationQuery>,
+) -> AppResult<Json<PaginatedResponse<ConfessionItemDto>>> {
+    let limit = clamp_limit(q.limit, 20, 50);
+
+    if q.cursor.is_none() && limit <= 20 {
+        let cached = state
+            .hot_cache
+            .confessions
+            .get_or_load(|| fetch_confessions_page_1(&state.db))
+            .await?;
+
+        let take_n = (limit as usize).min(cached.entries.len());
+        let has_more = cached.entries.len() as i64 > limit;
+        let slice = &cached.entries[..take_n];
+
+        let next_cursor = if has_more {
+            slice.last().map(|last| {
+                Cursor {
+                    created_at: last.row.created_at,
+                    id: last.row.id,
+                }
+                .encode()
+            })
+        } else {
+            None
+        };
+
+        let items = slice
+            .iter()
+            .map(|entry| {
+                let guesses = entry.guesses.iter().map(map_guess_dto).collect();
+                map_confession_dto(entry.row.clone(), guesses)
+            })
+            .collect();
+
+        return Ok(Json(PaginatedResponse { items, next_cursor }));
+    }
+
+    let fetch_limit = limit + 1;
+    let cur = q.cursor.as_deref().map(Cursor::decode).transpose()?;
+    let (has_cur, c_ts, c_id) = match cur {
+        Some(c) => (true, c.created_at, c.id),
+        None => (false, Utc::now(), Uuid::nil()),
+    };
+
+    let rows: Vec<ConfessionRow> = sqlx::query_as(
+        r#"
+        SELECT
+            c.id, c.number, c.body, c.hostel_clue, c.first_letter_clue, c.branch_clue,
+            c.custom_clues, c.post_without_clues, c.gender_label, c.guess_count,
+            c.is_featured, c.created_at,
+            u.handle AS author_handle, u.anonymous_confession_mode
+        FROM confessions c
+        JOIN users u ON u.id = c.author_id
+        WHERE NOT c.is_hidden
+          AND (NOT $1 OR (c.created_at, c.id) < ($2, $3))
+        ORDER BY c.created_at DESC, c.id DESC
+        LIMIT $4
+        "#,
+    )
+    .bind(has_cur)
+    .bind(c_ts)
+    .bind(c_id)
+    .bind(fetch_limit)
+    .fetch_all(&state.db)
+    .await?;
+
+    let has_more = rows.len() as i64 > limit;
+    let mut trimmed = rows;
+    if has_more {
+        trimmed.truncate(limit as usize);
+    }
+
+    let next_cursor = if has_more {
+        trimmed.last().map(|last| {
+            Cursor {
+                created_at: last.created_at,
+                id: last.id,
+            }
+            .encode()
+        })
+    } else {
+        None
+    };
+
+    let conf_ids: Vec<Uuid> = trimmed.iter().map(|c| c.id).collect();
+    let mut guesses_by_conf = fetch_top_guesses_by_confession(&state.db, &conf_ids).await?;
+
+    let items = trimmed
+        .into_iter()
+        .map(|r| {
+            let guesses = guesses_by_conf
+                .remove(&r.id)
+                .unwrap_or_default()
+                .iter()
+                .map(map_guess_dto)
+                .collect();
+            map_confession_dto(r, guesses)
+        })
+        .collect();
+
+    Ok(Json(PaginatedResponse { items, next_cursor }))
+}
+
+async fn get_confession(
+    _auth: AuthUser,
+    State(state): State<AppState>,
+    Path(confession_id): Path<Uuid>,
+) -> AppResult<Json<ConfessionItemDto>> {
+    let row: ConfessionRow = sqlx::query_as(
+        r#"
+        SELECT
+            c.id, c.number, c.body, c.hostel_clue, c.first_letter_clue, c.branch_clue,
+            c.custom_clues, c.post_without_clues, c.gender_label, c.guess_count,
+            c.is_featured, c.created_at,
+            u.handle AS author_handle, u.anonymous_confession_mode
+        FROM confessions c
+        JOIN users u ON u.id = c.author_id
+        WHERE c.id = $1 AND NOT c.is_hidden
+        "#,
+    )
+    .bind(confession_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Confession not found.".to_string()))?;
+
+    let guess_rows: Vec<GuessRow> = sqlx::query_as(
+        r#"
+        SELECT id, confession_id, alias_number, guess_text, created_at
+        FROM confession_guesses
+        WHERE confession_id = $1
+        ORDER BY created_at DESC, id DESC
+        LIMIT 30
+        "#,
+    )
+    .bind(confession_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    let guesses = guess_rows
+        .into_iter()
+        .map(|g| ConfessionGuessDto {
+            id: g.id,
+            alias: format!("#Alias{}", g.alias_number),
+            guess_text: g.guess_text,
+            time_ago: format_time_ago(g.created_at),
+        })
+        .collect();
+
+    Ok(Json(map_confession_dto(row, guesses)))
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateConfessionRequest {
+    body: String,
+    #[serde(default)]
+    hostel_clue: String,
+    #[serde(default)]
+    first_letter_clue: String,
+    #[serde(default)]
+    branch_clue: String,
+    #[serde(default)]
+    custom_clues: Option<Vec<String>>,
+    #[serde(default)]
+    post_without_clues: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct CreateConfessionResponse {
+    confession: ConfessionItemDto,
+    feed_post: FeedPostDto,
+}
+
+async fn create_confession(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(req): Json<CreateConfessionRequest>,
+) -> AppResult<(StatusCode, Json<CreateConfessionResponse>)> {
+    let body = req.body.trim();
+    if body.is_empty() {
+        return Err(AppError::validation_field(
+            "body",
+            "Please write a confession before publishing.",
+        ));
+    }
+    validate_no_doxx(body, Some("body"))?;
+
+    let mut hostel_clue = String::new();
+    let mut first_letter_clue = String::new();
+    let mut branch_clue = String::new();
+    let mut custom_clues: Option<Vec<String>> = None;
+    let mut feed_clues: Vec<String> = Vec::new();
+
+    if !req.post_without_clues {
+        if let Some(raw_custom) = req.custom_clues {
+            let mut cleaned = Vec::new();
+            for c in raw_custom {
+                let t = c.trim();
+                if !t.is_empty() {
+                    validate_no_doxx(t, Some("custom_clues"))?;
+                    cleaned.push(t.to_string());
+                }
+            }
+            feed_clues = cleaned.clone();
+            custom_clues = Some(cleaned);
+        } else {
+            hostel_clue = req.hostel_clue.trim().to_string();
+            branch_clue = req.branch_clue.trim().to_uppercase();
+            first_letter_clue = req
+                .first_letter_clue
+                .trim()
+                .chars()
+                .find(|c| c.is_ascii_alphabetic())
+                .map(|c| c.to_ascii_uppercase().to_string())
+                .unwrap_or_default();
+
+            if !hostel_clue.is_empty() {
+                validate_no_doxx(&hostel_clue, Some("hostel_clue"))?;
+                feed_clues.push(format!("Hostel: {hostel_clue}"));
+            }
+            if !first_letter_clue.is_empty() {
+                feed_clues.push(format!("Starts with: {first_letter_clue}"));
+            }
+            if !branch_clue.is_empty() {
+                validate_no_doxx(&branch_clue, Some("branch_clue"))?;
+                feed_clues.push(format!("Branch: {branch_clue}"));
+            }
+        }
+    }
+
+    let mut tx = state.db.begin().await?;
+
+    let user_meta: (String, bool) = sqlx::query_as(
+        "SELECT gender_label, anonymous_confession_mode FROM users WHERE id = $1",
+    )
+    .bind(auth.user_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let gender_label = if user_meta.0 == "Not shared by Google" || user_meta.0 == "Unavailable" {
+        "Anonymous".to_string()
+    } else {
+        user_meta.0
+    };
+
+    sqlx::query("UPDATE confessions SET is_featured = FALSE WHERE is_featured = TRUE")
+        .execute(&mut *tx)
+        .await?;
+
+    let conf_id: Uuid = sqlx::query_scalar(
+        r#"
+        INSERT INTO confessions (
+            author_id, body, hostel_clue, first_letter_clue, branch_clue,
+            custom_clues, post_without_clues, gender_label, is_featured
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE)
+        RETURNING id
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(body)
+    .bind(&hostel_clue)
+    .bind(&first_letter_clue)
+    .bind(&branch_clue)
+    .bind(&custom_clues)
+    .bind(req.post_without_clues)
+    .bind(&gender_label)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let conf_row: ConfessionRow = sqlx::query_as(
+        r#"
+        SELECT
+            c.id, c.number, c.body, c.hostel_clue, c.first_letter_clue, c.branch_clue,
+            c.custom_clues, c.post_without_clues, c.gender_label, c.guess_count,
+            c.is_featured, c.created_at,
+            u.handle AS author_handle, u.anonymous_confession_mode
+        FROM confessions c
+        JOIN users u ON u.id = c.author_id
+        WHERE c.id = $1
+        "#,
+    )
+    .bind(conf_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let now = conf_row.created_at;
+    let feed_title = format!("Guess Who #{}", conf_row.number);
+    let hot_score = compute_hot_score(0, now);
+
+    let post_id: Uuid = sqlx::query_scalar(
+        r#"
+        INSERT INTO posts (
+            author_id, kind, category, audience, is_anon, title, body,
+            tags, target_confession_id, clues, hot_score, created_at
+        )
+        VALUES (
+            $1, 'guessWho', 'confessions', 'campus', TRUE, $2, $3,
+            ARRAY['#GuessWho', '#Confessions'], $4, $5, $6, $7
+        )
+        RETURNING id
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&feed_title)
+    .bind(body)
+    .bind(conf_id)
+    .bind(&feed_clues)
+    .bind(hot_score)
+    .bind(now)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    state.hot_cache.invalidate_all_content();
+
+    let post_row = fetch_single_post_row(&state.db, auth.user_id, post_id).await?;
+    let mut hydrated = hydrate_feed_posts(&state.db, auth.user_id, vec![post_row]).await?;
+    let feed_post = hydrated
+        .pop()
+        .ok_or_else(|| AppError::Internal("Mirrored confession post missing".to_string()))?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(CreateConfessionResponse {
+            confession: map_confession_dto(conf_row, Vec::new()),
+            feed_post,
+        }),
+    ))
+}
+
+#[derive(Debug, Serialize)]
+struct GuessesPageResponse {
+    confession_id: Uuid,
+    guess_count: i32,
+    items: Vec<ConfessionGuessDto>,
+    next_cursor: Option<String>,
+}
+
+async fn list_guesses(
+    _auth: AuthUser,
+    State(state): State<AppState>,
+    Path(confession_id): Path<Uuid>,
+    Query(q): Query<PaginationQuery>,
+) -> AppResult<Json<GuessesPageResponse>> {
+    let guess_count: Option<i32> = sqlx::query_scalar(
+        "SELECT guess_count FROM confessions WHERE id = $1 AND NOT is_hidden",
+    )
+    .bind(confession_id)
+    .fetch_optional(&state.db)
+    .await?;
+
+    let Some(guess_count) = guess_count else {
+        return Err(AppError::NotFound("Confession not found.".to_string()));
+    };
+
+    let limit = clamp_limit(q.limit, 30, 50);
+    let fetch_limit = limit + 1;
+    let cur = q.cursor.as_deref().map(Cursor::decode).transpose()?;
+    let (has_cur, c_ts, c_id) = match cur {
+        Some(c) => (true, c.created_at, c.id),
+        None => (false, Utc::now(), Uuid::nil()),
+    };
+
+    let rows: Vec<GuessRow> = sqlx::query_as(
+        r#"
+        SELECT id, confession_id, alias_number, guess_text, created_at
+        FROM confession_guesses
+        WHERE confession_id = $1
+          AND (NOT $2 OR (created_at, id) < ($3, $4))
+        ORDER BY created_at DESC, id DESC
+        LIMIT $5
+        "#,
+    )
+    .bind(confession_id)
+    .bind(has_cur)
+    .bind(c_ts)
+    .bind(c_id)
+    .bind(fetch_limit)
+    .fetch_all(&state.db)
+    .await?;
+
+    let has_more = rows.len() as i64 > limit;
+    let mut trimmed = rows;
+    if has_more {
+        trimmed.truncate(limit as usize);
+    }
+
+    let next_cursor = if has_more {
+        trimmed.last().map(|last| {
+            Cursor {
+                created_at: last.created_at,
+                id: last.id,
+            }
+            .encode()
+        })
+    } else {
+        None
+    };
+
+    let items = trimmed
+        .into_iter()
+        .map(|g| ConfessionGuessDto {
+            id: g.id,
+            alias: format!("#Alias{}", g.alias_number),
+            guess_text: g.guess_text,
+            time_ago: format_time_ago(g.created_at),
+        })
+        .collect();
+
+    Ok(Json(GuessesPageResponse {
+        confession_id,
+        guess_count,
+        items,
+        next_cursor,
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateGuessRequest {
+    guess_text: String,
+}
+
+#[derive(Debug, Serialize)]
+struct CreateGuessResponse {
+    guess: ConfessionGuessDto,
+    guess_count: i32,
+}
+
+async fn create_guess(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(confession_id): Path<Uuid>,
+    Json(req): Json<CreateGuessRequest>,
+) -> AppResult<(StatusCode, Json<CreateGuessResponse>)> {
+    let guess_text = req.guess_text.trim();
+    if guess_text.is_empty() {
+        return Err(AppError::validation_field(
+            "guess_text",
+            "Enter a guess before sending.",
+        ));
+    }
+    validate_no_doxx(guess_text, Some("guess_text"))?;
+
+    let mut tx = state.db.begin().await?;
+
+    let conf_author_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT author_id FROM confessions WHERE id = $1 AND NOT is_hidden FOR UPDATE",
+    )
+    .bind(confession_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some(conf_author_id) = conf_author_id else {
+        return Err(AppError::NotFound("Confession not found.".to_string()));
+    };
+
+    // Assign or retrieve rotating per-confession #AliasXX
+    let existing_alias: Option<i32> = sqlx::query_scalar(
+        "SELECT alias_number FROM confession_aliases WHERE confession_id = $1 AND user_id = $2",
+    )
+    .bind(confession_id)
+    .bind(auth.user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let alias_number = if let Some(num) = existing_alias {
+        num
+    } else {
+        let mut assigned: Option<i32> = None;
+        for attempt in 0..32 {
+            let candidate = {
+                let mut rng = rand::thread_rng();
+                if attempt < 20 {
+                    rng.gen_range(10..=99)
+                } else {
+                    rng.gen_range(100..=999)
+                }
+            };
+            let inserted: Option<i32> = sqlx::query_scalar(
+                r#"
+                INSERT INTO confession_aliases (confession_id, user_id, alias_number)
+                VALUES ($1, $2, $3)
+                ON CONFLICT DO NOTHING
+                RETURNING alias_number
+                "#,
+            )
+            .bind(confession_id)
+            .bind(auth.user_id)
+            .bind(candidate)
+            .fetch_optional(&mut *tx)
+            .await?;
+
+            if let Some(num) = inserted {
+                assigned = Some(num);
+                break;
+            }
+        }
+        assigned.ok_or_else(|| AppError::Internal("Failed to assign confession alias".into()))?
+    };
+
+    let guess_id: Uuid = sqlx::query_scalar(
+        r#"
+        INSERT INTO confession_guesses (confession_id, author_id, alias_number, guess_text)
+        VALUES ($1, $2, $3, $4)
+        RETURNING id
+        "#,
+    )
+    .bind(confession_id)
+    .bind(auth.user_id)
+    .bind(alias_number)
+    .bind(guess_text)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let guess_count: i32 = sqlx::query_scalar(
+        "UPDATE confessions SET guess_count = guess_count + 1 WHERE id = $1 RETURNING guess_count",
+    )
+    .bind(confession_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    state.hot_cache.invalidate_confessions();
+    state.hot_cache.invalidate_feeds();
+
+    if conf_author_id != auth.user_id {
+        let preview: String = guess_text.chars().take(70).collect();
+        let _ = enqueue_fcm_push(
+            &state.db,
+            &state.notif_notify,
+            FcmPushRequest {
+                recipient_user_id: conf_author_id,
+                category: "confession_guess".to_string(),
+                channel_id: "confessions".to_string(),
+                title: format!("New guess from #Alias{alias_number}"),
+                body: preview,
+                route: format!("/confessions/{confession_id}/guesses"),
+                entity_id: Some(confession_id.to_string()),
+                chat_id: None,
+                run_at: None,
+            },
+        )
+        .await;
+    }
+
+    Ok((
+        StatusCode::CREATED,
+        Json(CreateGuessResponse {
+            guess: ConfessionGuessDto {
+                id: guess_id,
+                alias: format!("#Alias{alias_number}"),
+                guess_text: guess_text.to_string(),
+                time_ago: "Just now".to_string(),
+            },
+            guess_count,
+        }),
+    ))
+}
+
+fn map_confession_dto(r: ConfessionRow, guesses: Vec<ConfessionGuessDto>) -> ConfessionItemDto {
+    let author_handle = if r.anonymous_confession_mode {
+        "@anonymous".to_string()
+    } else {
+        format_at_handle(r.author_handle.as_deref())
+    };
+    ConfessionItemDto {
+        id: r.id,
+        number: r.number,
+        author_handle,
+        gender_label: r.gender_label,
+        time_ago: format_time_ago(r.created_at),
+        body: r.body,
+        hostel_clue: r.hostel_clue,
+        first_letter_clue: r.first_letter_clue,
+        branch_clue: r.branch_clue,
+        custom_clues: r.custom_clues,
+        post_without_clues: r.post_without_clues,
+        guess_count: r.guess_count,
+        guesses,
+        is_featured: r.is_featured,
+    }
+}

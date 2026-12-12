@@ -1,0 +1,51 @@
+# 2 GB RAM / 2 vCPU Application Server (PostgreSQL 18 hosted on a separate DB server)
+services:
+  api:
+    image: ${API_IMAGE:-ghcr.io/trashly/trashly-backend:latest}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - .env
+    mem_limit: 1500m
+    memswap_limit: 2048m
+    oom_score_adj: -300
+    ulimits:
+      nofile:
+        soft: 65535
+        hard: 65535
+    expose:
+      - "8000"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      - api
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      API_DOMAIN: ${API_DOMAIN:-api.trashly.app}
+      NGINX_ENVSUBST_FILTER: ^API_DOMAIN$
+    volumes:
+      - ./nginx:/etc/nginx/templates:ro
+      - ./certbot/conf:/etc/letsencrypt:ro
+      - ./certbot/www:/var/www/certbot:ro
+    mem_limit: 128m
+    memswap_limit: 256m
+    ulimits:
+      nofile:
+        soft: 65535
+        hard: 65535
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

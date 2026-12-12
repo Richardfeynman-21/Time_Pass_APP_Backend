@@ -1,0 +1,29 @@
+# Rust build outputs & debug artifacts
+/target/
+**/*.rs.bk
+*.pdb
+
+# Environment files & credentials (keep .env.example tracked)
+.env
+.env.*
+!.env.example
+*firebase-adminsdk*.json
+*service-account*.json
+*.pem
+*.key
+*.p12
+*.crt
+
+# Local PostgreSQL data cluster & logs
+/database/
+*.log
+
+# TLS / Certbot runtime state
+/certbot/
+
+# IDE & OS files
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db

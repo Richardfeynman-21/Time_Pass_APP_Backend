@@ -1,0 +1,748 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [7 0 R 9 0 R 11 0 R 13 0 R 15 0 R 17 0 R 19 0 R] /Count 7 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>
+endobj
+6 0 obj
+<< /Length 7899 >>
+stream
+q 0.070 0.090 0.140 rg 40.00 742.89 515.28 56.00 re f Q
+BT /F2 15.00 Tf 1.000 1.000 1.000 rg 54.00 774.89 Td (Trashly Rust Backend - Complete API Endpoint Reference) Tj ET
+BT /F1 8.50 Tf 0.740 0.800 0.900 rg 54.00 756.89 Td (Axum 0.8 + Tokio + SQLx  |  PostgreSQL 18  |  Cloudflare R2  |  FCM HTTP v1  |  Resend  |  Base: /api/v1) Tj ET
+q 0.940 0.950 0.980 rg 40.00 704.89 515.28 20.00 re f Q
+BT /F2 10.50 Tf 0.090 0.130 0.220 rg 48.00 710.89 Td (Global Conventions & Security Rules) Tj ET
+BT /F2 8.50 Tf 0.150 0.180 0.240 rg 48.00 696.89 Td (- Authentication:) Tj ET
+BT /F1 8.50 Tf 0.220 0.250 0.300 rg 126.20 696.89 Td ( Authorization: Bearer <access_token> \(15-minute JWT\) on all protected routes.) Tj ET
+BT /F2 8.50 Tf 0.150 0.180 0.240 rg 48.00 683.39 Td (- Error Envelope:) Tj ET
+BT /F1 8.50 Tf 0.220 0.250 0.300 rg 126.20 683.39 Td ( All errors return JSON in the unified format:) Tj ET
+BT /F2 8.50 Tf 0.150 0.180 0.240 rg 48.00 669.89 Td (- Cursor Pagination:) Tj ET
+BT /F1 8.50 Tf 0.220 0.250 0.300 rg 140.00 669.89 Td ( Opaque base64-encoded keyset cursors \(?cursor=...&limit=...\) returning {) Tj ET
+BT /F1 8.50 Tf 0.220 0.250 0.300 rg 56.00 658.39 Td ("items": [...], "next_cursor": "..." | null }.) Tj ET
+BT /F2 8.50 Tf 0.150 0.180 0.240 rg 48.00 644.89 Td (- Handle Validation:) Tj ET
+BT /F1 8.50 Tf 0.220 0.250 0.300 rg 140.00 644.89 Td ( ^[a-zA-Z0-9_]{3,20}$, case-insensitive unique \(LOWER\(handle\)\), checked against) Tj ET
+BT /F1 8.50 Tf 0.220 0.250 0.300 rg 56.00 633.39 Td (an in-memory reserved list \(RESERVED_HANDLES\).) Tj ET
+BT /F2 8.50 Tf 0.150 0.180 0.240 rg 48.00 619.89 Td (- Anti-Doxx Guard \(DOXX_BLOCKED, HTTP 422\):) Tj ET
+BT /F1 8.50 Tf 0.220 0.250 0.300 rg 245.80 619.89 Td ( Blocks emails, Indian/8+ digit phone numbers, and NITW) Tj ET
+BT /F1 8.50 Tf 0.220 0.250 0.300 rg 56.00 608.39 Td (roll/registration numbers on confessions, clues, guesses, anonymous posts, and comments.) Tj ET
+BT /F2 8.50 Tf 0.150 0.180 0.240 rg 48.00 594.89 Td (- Zero-Leak Match & Reveal Gate:) Tj ET
+BT /F1 8.50 Tf 0.220 0.250 0.300 rg 195.20 594.89 Td ( /connect/deck never exposes who liked the caller; revealed_identity) Tj ET
+BT /F1 8.50 Tf 0.220 0.250 0.300 rg 56.00 583.39 Td (\(real_name, roll_no\) is null until both chat participants have mutually revealed \(reveal_status ==) Tj ET
+BT /F1 8.50 Tf 0.220 0.250 0.300 rg 56.00 571.89 Td ("mutuallyRevealed"\).) Tj ET
+BT /F2 8.50 Tf 0.150 0.180 0.240 rg 48.00 558.39 Td (- Auth Mode:) Tj ET
+BT /F1 8.50 Tf 0.220 0.250 0.300 rg 103.20 558.39 Td ( Strictly Google OAuth 2.0 \(PKCE\) - no password endpoints; no voice/video WebRTC calling) Tj ET
+BT /F1 8.50 Tf 0.220 0.250 0.300 rg 56.00 546.89 Td (endpoints.) Tj ET
+q 0.940 0.950 0.980 rg 40.00 509.39 515.28 20.00 re f Q
+BT /F2 10.50 Tf 0.090 0.130 0.220 rg 48.00 515.39 Td (1. System & Real-Time) Tj ET
+q 0.090 0.450 0.780 rg 42.00 490.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 493.89 Td (GET) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 493.39 Td (/healthz) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 493.39 Td ([Public]) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 484.39 Td (Out: 200 OK: { "status": "ok", "db": "ok", "online_users": 0 } \(or 503 if DB unreachable\)) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 471.89 m 551.28 471.89 l S Q
+q 0.090 0.450 0.780 rg 42.00 454.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 458.39 Td (GET) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 457.89 Td (/ws/realtime) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 499.78 457.89 Td ([Query token]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 448.89 Td (In:  ?token=<access_token>) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 438.39 Td (Out: Upgrades to WebSocket with 30s Ping/Pong heartbeat & live presence tracking) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 425.89 m 551.28 425.89 l S Q
+BT /F2 9.20 Tf 0.140 0.250 0.450 rg 44.00 415.89 Td (WebSocket Events \(WS /ws/realtime\)) Tj ET
+BT /F2 8.50 Tf 0.150 0.180 0.240 rg 48.00 402.89 Td (- Client -> Server:) Tj ET
+BT /F1 8.50 Tf 0.220 0.250 0.300 rg 130.80 402.89 Td () Tj ET
+BT /F2 8.50 Tf 0.150 0.180 0.240 rg 48.00 389.39 Td (- Event:) Tj ET
+BT /F1 8.50 Tf 0.220 0.250 0.300 rg 84.80 389.39 Td ( {"type": "ping"}) Tj ET
+BT /F2 8.50 Tf 0.150 0.180 0.240 rg 48.00 375.89 Td (- Event:) Tj ET
+BT /F1 8.50 Tf 0.220 0.250 0.300 rg 84.80 375.89 Td ( {"type": "typing.start", "chat_id": "<uuid>"}) Tj ET
+BT /F2 8.50 Tf 0.150 0.180 0.240 rg 48.00 362.39 Td (- Event:) Tj ET
+BT /F1 8.50 Tf 0.220 0.250 0.300 rg 84.80 362.39 Td ( {"type": "typing.stop", "chat_id": "<uuid>"}) Tj ET
+BT /F2 8.50 Tf 0.150 0.180 0.240 rg 48.00 348.89 Td (- Server -> Client:) Tj ET
+BT /F1 8.50 Tf 0.220 0.250 0.300 rg 130.80 348.89 Td ( \({"type": "...", "payload": {...}}\):) Tj ET
+BT /F2 8.50 Tf 0.150 0.180 0.240 rg 48.00 335.39 Td (- Event:) Tj ET
+BT /F1 8.50 Tf 0.220 0.250 0.300 rg 84.80 335.39 Td ( pong \({}\)) Tj ET
+BT /F2 8.50 Tf 0.150 0.180 0.240 rg 48.00 321.89 Td (- Event:) Tj ET
+BT /F1 8.50 Tf 0.220 0.250 0.300 rg 84.80 321.89 Td ( chat.message.created \({ chat_id, message }\)) Tj ET
+BT /F2 8.50 Tf 0.150 0.180 0.240 rg 48.00 308.39 Td (- Event:) Tj ET
+BT /F1 8.50 Tf 0.220 0.250 0.300 rg 84.80 308.39 Td ( chat.typing \({ chat_id, is_typing }\)) Tj ET
+BT /F2 8.50 Tf 0.150 0.180 0.240 rg 48.00 294.89 Td (- Event:) Tj ET
+BT /F1 8.50 Tf 0.220 0.250 0.300 rg 84.80 294.89 Td ( chat.read \({ chat_id, read_at }\)) Tj ET
+BT /F2 8.50 Tf 0.150 0.180 0.240 rg 48.00 281.39 Td (- Event:) Tj ET
+BT /F1 8.50 Tf 0.220 0.250 0.300 rg 84.80 281.39 Td ( chat.reaction.updated \({ chat_id, message_id, reactions }\)) Tj ET
+BT /F2 8.50 Tf 0.150 0.180 0.240 rg 48.00 267.89 Td (- Event:) Tj ET
+BT /F1 8.50 Tf 0.220 0.250 0.300 rg 84.80 267.89 Td ( chat.reveal.updated \({ chat_id, reveal_status, revealed_identity, system_message }\)) Tj ET
+BT /F2 8.50 Tf 0.150 0.180 0.240 rg 48.00 254.39 Td (- Event:) Tj ET
+BT /F1 8.50 Tf 0.220 0.250 0.300 rg 84.80 254.39 Td ( connect.match.created \({ conversation }\)) Tj ET
+BT /F2 8.50 Tf 0.150 0.180 0.240 rg 48.00 240.89 Td (- Event:) Tj ET
+BT /F1 8.50 Tf 0.220 0.250 0.300 rg 84.80 240.89 Td ( feed.post.metrics \({ post_id, score, comment_count }\)) Tj ET
+q 0.940 0.950 0.980 rg 40.00 203.39 515.28 20.00 re f Q
+BT /F2 10.50 Tf 0.090 0.130 0.220 rg 48.00 209.39 Td (2. Auth, Google OAuth 2.0 & Handles) Tj ET
+q 0.090 0.560 0.340 rg 42.00 184.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 187.89 Td (POST) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 187.39 Td (/api/v1/auth/google/start) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 187.39 Td ([Public]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 178.39 Td (In:  { "mode": "student" }) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 167.89 Td (Out: { "session_id", "auth_url", "redirect_uri", "requested_scopes", "expires_in_seconds" }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 155.39 m 551.28 155.39 l S Q
+q 0.090 0.450 0.780 rg 42.00 138.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 141.89 Td (GET) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 141.39 Td (/api/v1/auth/google/callback) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 141.39 Td ([Public]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 132.39 Td (In:  ?code=...&state=...&error=...) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 121.89 Td (Out: Exchanges PKCE code, verifies ID token, @student.nitw.ac.in, name & email \(openid,) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 111.39 Td (userinfo.email, userinfo.profile\), mints tokens, renders deep-link HTML) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 100.89 Td (\(trashly://auth/callback\)) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 88.39 m 551.28 88.39 l S Q
+q 0.85 0.87 0.90 RG 0.5 w 40.00 32.00 m 555.28 32.00 l S Q
+BT /F1 8.0 Tf 0.45 0.48 0.55 rg 40.00 20.00 Td (Trashly Backend API Reference  |  Page 1 of 7) Tj ET
+endstream
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 6 0 R >>
+endobj
+8 0 obj
+<< /Length 8690 >>
+stream
+q 0.090 0.450 0.780 rg 42.00 785.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 789.39 Td (GET) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 788.89 Td (/api/v1/auth/session/{session_id}) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 788.89 Td ([Public]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 779.89 Td (In:  Path: session_id) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 769.39 Td (Out: { "status": "pending" | "completed" | "failed" | "cancelled", "access_token"?,) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 758.89 Td ("refresh_token"?, "user"?, "verified_profile"?, "error_message"? }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 746.39 m 551.28 746.39 l S Q
+q 0.090 0.450 0.780 rg 42.00 729.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 732.89 Td (GET) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 732.39 Td (/api/v1/auth/me) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 732.39 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 723.39 Td (Out: { "user": UserProfileResponse, "verified_profile": VerifiedCampusProfilePayload,) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 712.89 Td ("unread_connect_count": 0 }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 700.39 m 551.28 700.39 l S Q
+q 0.090 0.560 0.340 rg 42.00 683.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 686.89 Td (POST) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 686.39 Td (/api/v1/auth/refresh) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 686.39 Td ([Public]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 677.39 Td (In:  { "refresh_token": "..." }) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 666.89 Td (Out: Rotates SHA-256 refresh token \(revokes family on reuse\): { "access_token",) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 656.39 Td ("refresh_token" }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 643.89 m 551.28 643.89 l S Q
+q 0.090 0.560 0.340 rg 42.00 626.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 630.39 Td (POST) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 629.89 Td (/api/v1/auth/logout) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 629.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 620.89 Td (In:  Optional { "refresh_token"?, "push_token"? }) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 610.39 Td (Out: Revokes refresh token\(s\) & removes device push token; 204 No Content) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 597.89 m 551.28 597.89 l S Q
+q 0.090 0.450 0.780 rg 42.00 580.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 584.39 Td (GET) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 583.89 Td (/api/v1/users/handles/check) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 583.89 Td ([Public]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 574.89 Td (In:  ?handle=...) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 564.39 Td (Out: { "handle": "...", "availability": "available" | "tooShort" | "invalid" | "taken" }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 551.89 m 551.28 551.89 l S Q
+q 0.090 0.450 0.780 rg 42.00 534.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 538.39 Td (GET) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 537.89 Td (/api/v1/users/handles/suggestions) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 537.89 Td ([Public]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 528.89 Td (In:  ?count=4 \(1..10\)) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 518.39 Td (Out: { "handles": ["silent_spark", ...] }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 505.89 m 551.28 505.89 l S Q
+q 0.090 0.560 0.340 rg 42.00 488.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 492.39 Td (POST) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 491.89 Td (/api/v1/users/onboarding) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 491.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 482.89 Td (In:  { "handle": "..." }) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 472.39 Td (Out: Persists handle \(returns 409 HANDLE_TAKEN if taken\); { "user": UserProfileResponse }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 459.89 m 551.28 459.89 l S Q
+q 0.940 0.950 0.980 rg 40.00 429.89 515.28 20.00 re f Q
+BT /F2 10.50 Tf 0.090 0.130 0.220 rg 48.00 435.89 Td (3. Media Upload & Whisper Audio) Tj ET
+q 0.090 0.560 0.340 rg 42.00 410.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 414.39 Td (POST) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 413.89 Td (/api/v1/media/presign) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 413.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 404.89 Td (In:  { "purpose": "post_image" | "chat_image" | "post_video" | "chat_video", "content_type":) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 394.39 Td ("image/jpeg" | "image/webp" | "image/png" | "video/mp4", "size_bytes": 412000 }) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 383.89 Td (Out: Enforces caps \(images <= 2 MB, videos <= 10 MB\) & 24h quotas \(20 images, 3 videos\); {) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 373.39 Td ("media_id", "upload_url", "public_url" }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 360.89 m 551.28 360.89 l S Q
+q 0.090 0.560 0.340 rg 42.00 343.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 347.39 Td (POST) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 346.89 Td (/api/v1/media/whisper-audio) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 346.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 337.89 Td (In:  multipart/form-data: file \(<= 1.5 MB, audio magic-byte checked\), mask \(deepShadow |) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 327.39 Td (highHelium | neutralShift | robotic\), duration_seconds \(1..45\)) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 316.89 Td (Out: Applies ffmpeg voice mask \(Semaphore\(2\)\), computes 26 RMS bars, uploads .m4a to R2 \(24h) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 306.39 Td (quota: 10\); { "media_id", "audio_url", "duration_seconds", "duration_label", "waveform_bars") Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 295.89 Td (}) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 283.39 m 551.28 283.39 l S Q
+q 0.090 0.450 0.780 rg 42.00 266.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 269.89 Td (GET) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 269.39 Td (/api/v1/media/audio/{media_id}) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 269.39 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 260.39 Td (In:  Path: media_id) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 249.89 Td (Out: { "stream_url": "..." } \(CDN URL or short-lived signed R2 GET URL\)) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 237.39 m 551.28 237.39 l S Q
+q 0.940 0.950 0.980 rg 40.00 207.39 515.28 20.00 re f Q
+BT /F2 10.50 Tf 0.090 0.130 0.220 rg 48.00 213.39 Td (4. Campus Feed & Search) Tj ET
+q 0.090 0.450 0.780 rg 42.00 188.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 191.89 Td (GET) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 191.39 Td (/api/v1/feed) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 191.39 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 182.39 Td (In:  ?filter=hot|fresh|top|confessions|movies|whisper&cursor=...&limit=20) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 171.89 Td (Out: { "trending_headline": "...", "items": [FeedPostDto], "next_cursor": "..." | null }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 159.39 m 551.28 159.39 l S Q
+q 0.090 0.560 0.340 rg 42.00 142.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 145.89 Td (POST) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 145.39 Td (/api/v1/posts) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 145.39 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 136.39 Td (In:  { "title", "body", "kind": "standard"|"guessWho"|"whisperAudio"|"autoPurge",) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 125.89 Td ("audience": "campus"|"friends"|"hostel_18k", "is_anon", "location_label"?, "tags"?,) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 115.39 Td ("image_media_ids"?, "audio_media_id"?, "voice_mask"?, "poll"?: { "options": [...],) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 104.89 Td ("duration_hours", "question"? }, "expires_in_hours"? }) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 94.39 Td (Out: 201 Created: FeedPostDto \(marks attached media, creates structured poll options\)) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 81.89 m 551.28 81.89 l S Q
+q 0.85 0.87 0.90 RG 0.5 w 40.00 32.00 m 555.28 32.00 l S Q
+BT /F1 8.0 Tf 0.45 0.48 0.55 rg 40.00 20.00 Td (Trashly Backend API Reference  |  Page 2 of 7) Tj ET
+endstream
+endobj
+9 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 8 0 R >>
+endobj
+10 0 obj
+<< /Length 8709 >>
+stream
+q 0.090 0.560 0.340 rg 42.00 785.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 789.39 Td (POST) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 788.89 Td (/api/v1/posts/{post_id}/vote) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 788.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 779.89 Td (In:  { "direction": "up" | "down" | "none" }) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 769.39 Td (Out: Updates score & hot_score, broadcasts feed.post.metrics via WS; { "post_id", "score",) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 758.89 Td ("user_vote" }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 746.39 m 551.28 746.39 l S Q
+q 0.090 0.560 0.340 rg 42.00 729.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 732.89 Td (POST) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 732.39 Td (/api/v1/posts/{post_id}/bookmark) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 732.39 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 723.39 Td (In:  Path: post_id) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 712.89 Td (Out: { "is_bookmarked": true }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 700.39 m 551.28 700.39 l S Q
+q 0.780 0.190 0.220 rg 42.00 683.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 686.89 Td (DELETE) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 686.39 Td (/api/v1/posts/{post_id}/bookmark) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 686.39 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 677.39 Td (In:  Path: post_id) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 666.89 Td (Out: { "is_bookmarked": false }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 654.39 m 551.28 654.39 l S Q
+q 0.090 0.560 0.340 rg 42.00 637.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 640.89 Td (POST) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 640.39 Td (/api/v1/posts/{post_id}/poll/vote) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 640.39 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 631.39 Td (In:  { "option_id": "<uuid>" }) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 620.89 Td (Out: { "poll": PollSummaryDto }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 608.39 m 551.28 608.39 l S Q
+q 0.090 0.560 0.340 rg 42.00 591.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 594.89 Td (POST) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 594.39 Td (/api/v1/posts/{post_id}/report) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 594.39 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 585.39 Td (In:  { "reason": "harassment" | "doxxing" | "spam" | "other", "details"? }) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 574.89 Td (Out: Auto-hides post at 3+ distinct reporters; sends admin alert; { "reported": true }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 562.39 m 551.28 562.39 l S Q
+q 0.090 0.450 0.780 rg 42.00 545.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 548.89 Td (GET) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 548.39 Td (/api/v1/feed/search) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 548.39 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 539.39 Td (In:  ?q=...&cursor=...&limit=20) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 528.89 Td (Out: GIN tsvector + ILIKE search; { "items": [FeedPostDto], "next_cursor" }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 516.39 m 551.28 516.39 l S Q
+q 0.090 0.450 0.780 rg 42.00 499.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 502.89 Td (GET) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 502.39 Td (/api/v1/search/discovery) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 502.39 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 493.39 Td (Out: { "trending_headline", "trending_topics", "visual_whispers", "channels", "all_tags" }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 480.89 m 551.28 480.89 l S Q
+q 0.090 0.450 0.780 rg 42.00 463.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 467.39 Td (GET) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 466.89 Td (/api/v1/users/me/recent-searches) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 466.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 457.89 Td (Out: { "terms": [...] }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 445.39 m 551.28 445.39 l S Q
+q 0.090 0.560 0.340 rg 42.00 428.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 431.89 Td (POST) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 431.39 Td (/api/v1/users/me/recent-searches) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 431.39 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 422.39 Td (In:  { "term": "..." }) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 411.89 Td (Out: { "terms": [...] }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 399.39 m 551.28 399.39 l S Q
+q 0.780 0.190 0.220 rg 42.00 382.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 385.89 Td (DELETE) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 385.39 Td (/api/v1/users/me/recent-searches) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 385.39 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 376.39 Td (In:  Optional ?term=...) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 365.89 Td (Out: Clears one term or all recent searches; 204 No Content) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 353.39 m 551.28 353.39 l S Q
+q 0.940 0.950 0.980 rg 40.00 323.39 515.28 20.00 re f Q
+BT /F2 10.50 Tf 0.090 0.130 0.220 rg 48.00 329.39 Td (5. Thread Detail & Comments) Tj ET
+q 0.090 0.450 0.780 rg 42.00 304.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 307.89 Td (GET) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 307.39 Td (/api/v1/threads/{thread_id}) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 307.39 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 298.39 Td (In:  ?sort=best|top_rated|newest) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 287.89 Td (Out: ThreadDetailDto with nested comments[] tree, vote/bookmark/mute/hide/report flags, poll) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 277.39 Td (& audio metadata) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 264.89 m 551.28 264.89 l S Q
+q 0.090 0.560 0.340 rg 42.00 247.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 251.39 Td (POST) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 250.89 Td (/api/v1/posts/{thread_id}/comments) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 250.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 241.89 Td (In:  { "body": "...", "parent_comment_id"?: "<uuid>" }) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 231.39 Td (Out: Anti-doxx checked; broadcasts feed.post.metrics & enqueues FCM push \(unless muted\); 201) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 220.89 Td (Created: { "comment": ThreadCommentDto, "total_responses" }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 208.39 m 551.28 208.39 l S Q
+q 0.090 0.560 0.340 rg 42.00 191.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 194.89 Td (POST) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 194.39 Td (/api/v1/comments/{comment_id}/vote) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 194.39 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 185.39 Td (In:  { "direction": "up" | "none" }) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 174.89 Td (Out: { "comment_id", "score", "is_upvoted" }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 162.39 m 551.28 162.39 l S Q
+q 0.090 0.560 0.340 rg 42.00 145.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 148.89 Td (POST) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 148.39 Td (/api/v1/posts/{thread_id}/mute) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 148.39 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 139.39 Td (In:  Path: thread_id) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 128.89 Td (Out: { "is_muted": true }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 116.39 m 551.28 116.39 l S Q
+q 0.780 0.190 0.220 rg 42.00 99.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 102.89 Td (DELETE) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 102.39 Td (/api/v1/posts/{thread_id}/mute) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 102.39 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 93.39 Td (In:  Path: thread_id) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 82.89 Td (Out: { "is_muted": false }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 70.39 m 551.28 70.39 l S Q
+q 0.85 0.87 0.90 RG 0.5 w 40.00 32.00 m 555.28 32.00 l S Q
+BT /F1 8.0 Tf 0.45 0.48 0.55 rg 40.00 20.00 Td (Trashly Backend API Reference  |  Page 3 of 7) Tj ET
+endstream
+endobj
+11 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 10 0 R >>
+endobj
+12 0 obj
+<< /Length 8414 >>
+stream
+q 0.090 0.560 0.340 rg 42.00 785.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 789.39 Td (POST) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 788.89 Td (/api/v1/posts/{thread_id}/hide) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 788.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 779.89 Td (In:  Path: thread_id) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 769.39 Td (Out: { "is_hidden": true }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 756.89 m 551.28 756.89 l S Q
+q 0.780 0.190 0.220 rg 42.00 739.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 743.39 Td (DELETE) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 742.89 Td (/api/v1/posts/{thread_id}/hide) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 742.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 733.89 Td (In:  Path: thread_id) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 723.39 Td (Out: { "is_hidden": false }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 710.89 m 551.28 710.89 l S Q
+q 0.940 0.950 0.980 rg 40.00 680.89 515.28 20.00 re f Q
+BT /F2 10.50 Tf 0.090 0.130 0.220 rg 48.00 686.89 Td (6. Confessions \(Guess Who\)) Tj ET
+q 0.090 0.450 0.780 rg 42.00 661.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 665.39 Td (GET) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 664.89 Td (/api/v1/confessions) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 664.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 655.89 Td (In:  ?cursor=...&limit=20) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 645.39 Td (Out: { "items": [ConfessionItemDto], "next_cursor" } \(each includes top 5 recent guesses\)) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 632.89 m 551.28 632.89 l S Q
+q 0.090 0.560 0.340 rg 42.00 615.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 619.39 Td (POST) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 618.89 Td (/api/v1/confessions) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 618.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 609.89 Td (In:  { "body", "hostel_clue"?, "first_letter_clue"?, "branch_clue"?, "custom_clues"?,) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 599.39 Td ("post_without_clues"? }) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 588.89 Td (Out: Anti-doxx checked; creates confession + mirrored guessWho feed post; 201 Created: {) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 578.39 Td ("confession": ConfessionItemDto, "feed_post": FeedPostDto }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 565.89 m 551.28 565.89 l S Q
+q 0.090 0.450 0.780 rg 42.00 548.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 552.39 Td (GET) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 551.89 Td (/api/v1/confessions/{confession_id}) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 551.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 542.89 Td (In:  Path: confession_id) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 532.39 Td (Out: ConfessionItemDto with up to 30 guesses) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 519.89 m 551.28 519.89 l S Q
+q 0.090 0.450 0.780 rg 42.00 502.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 506.39 Td (GET) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 505.89 Td (/api/v1/confessions/{confession_id}/guesses) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 505.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 496.89 Td (In:  ?cursor=...&limit=30) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 486.39 Td (Out: { "confession_id", "guess_count", "items": [ConfessionGuessDto], "next_cursor" }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 473.89 m 551.28 473.89 l S Q
+q 0.090 0.560 0.340 rg 42.00 456.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 460.39 Td (POST) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 459.89 Td (/api/v1/confessions/{confession_id}/guesses) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 459.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 450.89 Td (In:  { "guess_text": "..." }) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 440.39 Td (Out: Anti-doxx checked; assigns rotating per-confession #AliasXX, enqueues FCM push; 201) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 429.89 Td (Created: { "guess": ConfessionGuessDto, "guess_count" }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 417.39 m 551.28 417.39 l S Q
+q 0.940 0.950 0.980 rg 40.00 387.39 515.28 20.00 re f Q
+BT /F2 10.50 Tf 0.090 0.130 0.220 rg 48.00 393.39 Td (7. Official Campus Hub) Tj ET
+q 0.090 0.450 0.780 rg 42.00 368.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 371.89 Td (GET) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 371.39 Td (/api/v1/campus/events) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 371.39 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 362.39 Td (In:  ?cursor=...&limit=20) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 351.89 Td (Out: { "items": [CampusEventDto], "reminded_event_ids": [...], "next_cursor" }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 339.39 m 551.28 339.39 l S Q
+q 0.090 0.560 0.340 rg 42.00 322.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 325.89 Td (POST) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 325.39 Td (/api/v1/campus/events/{event_id}/reminder) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 325.39 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 316.39 Td (In:  Path: event_id) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 305.89 Td (Out: Increments attendee_count & schedules fcm_push job for starts_at - 30m; {) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 295.39 Td ("is_reminded": true, "attendee_count" }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 282.89 m 551.28 282.89 l S Q
+q 0.780 0.190 0.220 rg 42.00 265.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 269.39 Td (DELETE) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 268.89 Td (/api/v1/campus/events/{event_id}/reminder) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 268.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 259.89 Td (In:  Path: event_id) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 249.39 Td (Out: Decrements count & cancels pending notification_jobs row; { "is_reminded": false,) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 238.89 Td ("attendee_count" }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 226.39 m 551.28 226.39 l S Q
+q 0.090 0.450 0.780 rg 42.00 209.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 212.89 Td (GET) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 212.39 Td (/api/v1/campus/opportunities) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 212.39 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 203.39 Td (In:  ?cursor=...&limit=20) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 192.89 Td (Out: { "items": [CampusOpportunityDto], "saved_opportunity_ids": [...], "next_cursor" }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 180.39 m 551.28 180.39 l S Q
+q 0.090 0.560 0.340 rg 42.00 163.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 166.89 Td (POST) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 166.39 Td (/api/v1/campus/opportunities/{opportunity_id}/save) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 166.39 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 157.39 Td (In:  Path: opportunity_id) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 146.89 Td (Out: { "is_saved": true }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 134.39 m 551.28 134.39 l S Q
+q 0.780 0.190 0.220 rg 42.00 117.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 120.89 Td (DELETE) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 120.39 Td (/api/v1/campus/opportunities/{opportunity_id}/save) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 120.39 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 111.39 Td (In:  Path: opportunity_id) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 100.89 Td (Out: { "is_saved": false }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 88.39 m 551.28 88.39 l S Q
+q 0.940 0.950 0.980 rg 40.00 58.39 515.28 20.00 re f Q
+BT /F2 10.50 Tf 0.090 0.130 0.220 rg 48.00 64.39 Td (8. Campus Connect) Tj ET
+q 0.85 0.87 0.90 RG 0.5 w 40.00 32.00 m 555.28 32.00 l S Q
+BT /F1 8.0 Tf 0.45 0.48 0.55 rg 40.00 20.00 Td (Trashly Backend API Reference  |  Page 4 of 7) Tj ET
+endstream
+endobj
+13 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 12 0 R >>
+endobj
+14 0 obj
+<< /Length 8959 >>
+stream
+q 0.090 0.450 0.780 rg 42.00 785.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 789.39 Td (GET) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 788.89 Td (/api/v1/connect/deck) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 788.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 779.89 Td (In:  ?filter=verifiedStudents|nightOwls|movieAndMusic|stemAndOutdoors&limit=20) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 769.39 Td (Out: { "profiles": [ConnectProfileDto], "waved_ids": [...] } \(zero-leak: never exposes) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 758.89 Td (inbound likes\)) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 746.39 m 551.28 746.39 l S Q
+q 0.090 0.450 0.780 rg 42.00 729.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 732.89 Td (GET) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 732.39 Td (/api/v1/connect/pulse) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 732.39 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 723.39 Td (Out: { "matches_tonight": 0, "active_users_now": 0 }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 710.89 m 551.28 710.89 l S Q
+q 0.090 0.450 0.780 rg 42.00 693.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 697.39 Td (GET) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 696.89 Td (/api/v1/connect/sparks) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 696.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 687.89 Td (Out: { "sparks": [SparkDto] } \(recent matches + inbound waves\)) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 675.39 m 551.28 675.39 l S Q
+q 0.090 0.560 0.340 rg 42.00 658.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 661.89 Td (POST) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 661.39 Td (/api/v1/connect/deck/reset) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 661.39 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 652.39 Td (Out: Clears pass swipes & returns refreshed { "profiles": [ConnectProfileDto] }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 639.89 m 551.28 639.89 l S Q
+q 0.090 0.450 0.780 rg 42.00 622.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 626.39 Td (GET) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 625.89 Td (/api/v1/connect/deck-presets) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 625.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 616.89 Td (Out: { "presets": [...], "prompt_options": [...], "vibe_pool": [...], "interest_pool": [...]) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 606.39 Td (}) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 593.89 m 551.28 593.89 l S Q
+q 0.090 0.560 0.340 rg 42.00 576.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 580.39 Td (POST) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 579.89 Td (/api/v1/connect/profiles/{profile_id}/pass) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 579.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 570.89 Td (In:  Path: profile_id) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 560.39 Td (Out: { "ok": true }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 547.89 m 551.28 547.89 l S Q
+q 0.090 0.560 0.340 rg 42.00 530.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 534.39 Td (POST) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 533.89 Td (/api/v1/connect/profiles/{profile_id}/wave) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 533.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 524.89 Td (In:  Path: profile_id) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 514.39 Td (Out: Enqueues matches FCM push; { "waved": true }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 501.89 m 551.28 501.89 l S Q
+q 0.090 0.560 0.340 rg 42.00 484.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 488.39 Td (POST) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 487.89 Td (/api/v1/connect/profiles/{profile_id}/like) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 487.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 478.89 Td (In:  Path: profile_id) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 468.39 Td (Out: Atomic match check; on mutual match creates conversations row, pushes) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 457.89 Td (connect.match.created over WS, enqueues FCM push; { "is_mutual_match": bool, "conversation":) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 447.39 Td (ChatConversationDto | null }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 434.89 m 551.28 434.89 l S Q
+q 0.090 0.560 0.340 rg 42.00 417.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 421.39 Td (POST) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 420.89 Td (/api/v1/connect/profiles/{profile_id}/hide) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 420.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 411.89 Td (In:  Path: profile_id) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 401.39 Td (Out: { "hidden": true }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 388.89 m 551.28 388.89 l S Q
+q 0.090 0.560 0.340 rg 42.00 371.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 375.39 Td (POST) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 374.89 Td (/api/v1/connect/profiles/{profile_id}/report) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 374.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 365.89 Td (In:  { "reason": "..." }) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 355.39 Td (Out: Enqueues admin alert; { "reported": true }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 342.89 m 551.28 342.89 l S Q
+q 0.940 0.950 0.980 rg 40.00 312.89 515.28 20.00 re f Q
+BT /F2 10.50 Tf 0.090 0.130 0.220 rg 48.00 318.89 Td (9. Direct Messages & Mutual Reveal) Tj ET
+q 0.090 0.450 0.780 rg 42.00 293.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 297.39 Td (GET) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 296.89 Td (/api/v1/chats) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 296.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 287.89 Td (In:  ?filter=all|mutualReveals|expiring&cursor=...&limit=20) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 277.39 Td (Out: { "items": [ChatConversationDto], "next_cursor" } \(revealed_identity gated by) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 266.89 Td (mutuallyRevealed\)) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 254.39 m 551.28 254.39 l S Q
+q 0.090 0.450 0.780 rg 42.00 237.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 240.89 Td (GET) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 240.39 Td (/api/v1/chats/{chat_id}) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 240.39 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 231.39 Td (In:  Path: chat_id) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 220.89 Td (Out: ChatConversationDto) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 208.39 m 551.28 208.39 l S Q
+q 0.780 0.190 0.220 rg 42.00 191.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 194.89 Td (DELETE) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 194.39 Td (/api/v1/chats/{chat_id}) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 194.39 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 185.39 Td (In:  Path: chat_id) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 174.89 Td (Out: Soft-deletes caller's side \(deletes row if both deleted\); 204 No Content) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 162.39 m 551.28 162.39 l S Q
+q 0.090 0.450 0.780 rg 42.00 145.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 148.89 Td (GET) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 148.39 Td (/api/v1/chats/{chat_id}/messages) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 148.39 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 139.39 Td (In:  ?cursor=...&limit=50 \(max 100\)) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 128.89 Td (Out: { "items": [ChatMessageDto], "next_cursor" } \(returned oldest->newest per page\)) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 116.39 m 551.28 116.39 l S Q
+q 0.090 0.560 0.340 rg 42.00 99.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 102.89 Td (POST) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 102.39 Td (/api/v1/chats/{chat_id}/messages) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 102.39 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 93.39 Td (In:  { "text"?, "reply_to_message_id"?, "media_id"?, "audio_media_id"? }) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 82.89 Td (Out: Pushes chat.message.created over WS; enqueues FCM push if peer offline & unmuted; 201) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 72.39 Td (Created: ChatMessageDto) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 59.89 m 551.28 59.89 l S Q
+q 0.85 0.87 0.90 RG 0.5 w 40.00 32.00 m 555.28 32.00 l S Q
+BT /F1 8.0 Tf 0.45 0.48 0.55 rg 40.00 20.00 Td (Trashly Backend API Reference  |  Page 5 of 7) Tj ET
+endstream
+endobj
+15 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 14 0 R >>
+endobj
+16 0 obj
+<< /Length 8555 >>
+stream
+q 0.090 0.560 0.340 rg 42.00 785.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 789.39 Td (POST) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 788.89 Td (/api/v1/chats/{chat_id}/read) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 788.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 779.89 Td (In:  Optional { "last_read_message_id"? }) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 769.39 Td (Out: Pushes chat.read over WS; { "unread_count": 0 }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 756.89 m 551.28 756.89 l S Q
+q 0.720 0.430 0.060 rg 42.00 739.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 743.39 Td (PUT) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 742.89 Td (/api/v1/chats/{chat_id}/messages/{message_id}/reaction) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 742.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 733.89 Td (In:  { "emoji": "<heart>" | "<laugh>" | "<wow>" | "<sad>" | "<like>" | "<fire>" }) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 723.39 Td (Out: Pushes chat.reaction.updated over WS; { "message_id", "reactions" }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 710.89 m 551.28 710.89 l S Q
+q 0.780 0.190 0.220 rg 42.00 693.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 697.39 Td (DELETE) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 696.89 Td (/api/v1/chats/{chat_id}/messages/{message_id}/reaction) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 696.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 687.89 Td (In:  Path: chat_id, message_id) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 677.39 Td (Out: Pushes chat.reaction.updated over WS; 204 No Content) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 664.89 m 551.28 664.89 l S Q
+q 0.090 0.560 0.340 rg 42.00 647.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 651.39 Td (POST) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 650.89 Td (/api/v1/chats/{chat_id}/messages/{message_id}/forward) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 650.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 641.89 Td (In:  { "target_chat_id": "<uuid>" }) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 631.39 Td (Out: Copies message to target chat & pushes WS/FCM; 201 Created: ChatMessageDto) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 618.89 m 551.28 618.89 l S Q
+q 0.090 0.560 0.340 rg 42.00 601.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 605.39 Td (POST) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 604.89 Td (/api/v1/chats/{chat_id}/reveal) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 604.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 595.89 Td (In:  { "accept": true }) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 585.39 Td (Out: Updates reveal consent, inserts system notice, pushes chat.reveal.updated & FCM; {) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 574.89 Td ("reveal_status", "revealed_identity", "system_message" }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 562.39 m 551.28 562.39 l S Q
+q 0.500 0.280 0.720 rg 42.00 545.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 548.89 Td (PATCH) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 548.39 Td (/api/v1/chats/{chat_id}/mute) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 548.39 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 539.39 Td (In:  { "is_muted": bool }) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 528.89 Td (Out: { "is_muted": bool }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 516.39 m 551.28 516.39 l S Q
+q 0.090 0.560 0.340 rg 42.00 499.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 502.89 Td (POST) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 502.39 Td (/api/v1/chats/{chat_id}/report) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 502.39 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 493.39 Td (In:  { "message_id"?: "<uuid>", "reason": "..." }) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 482.89 Td (Out: Enqueues admin alert; { "reported": true }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 470.39 m 551.28 470.39 l S Q
+q 0.940 0.950 0.980 rg 40.00 440.39 515.28 20.00 re f Q
+BT /F2 10.50 Tf 0.090 0.130 0.220 rg 48.00 446.39 Td (10. Profile, Devices, Support & Admin) Tj ET
+q 0.090 0.450 0.780 rg 42.00 421.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 424.89 Td (GET) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 424.39 Td (/api/v1/users/me) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 424.39 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 415.39 Td (Out: UserProfileResponse) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 402.89 m 551.28 402.89 l S Q
+q 0.500 0.280 0.720 rg 42.00 385.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 389.39 Td (PATCH) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 388.89 Td (/api/v1/users/me) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 388.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 379.89 Td (In:  { "bio"?: "<=120 chars", "avatar_emoji"? }) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 369.39 Td (Out: UserProfileResponse) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 356.89 m 551.28 356.89 l S Q
+q 0.780 0.190 0.220 rg 42.00 339.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 343.39 Td (DELETE) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 342.89 Td (/api/v1/users/me) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 342.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 333.89 Td (In:  { "confirm": true }) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 323.39 Td (Out: Cascades user deletion + cleans up user R2 objects; 204 No Content) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 310.89 m 551.28 310.89 l S Q
+q 0.500 0.280 0.720 rg 42.00 293.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 297.39 Td (PATCH) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 296.89 Td (/api/v1/users/me/handle) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 296.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 287.89 Td (In:  { "handle": "..." }) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 277.39 Td (Out: Validates ^[a-zA-Z0-9_]{3,20}$ & reserved list; { "handle": "..." }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 264.89 m 551.28 264.89 l S Q
+q 0.720 0.430 0.060 rg 42.00 247.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 251.39 Td (PUT) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 250.89 Td (/api/v1/users/me/deck) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 250.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 241.89 Td (In:  { "active_deck_id", "lead_prompt_label", "lead_prompt_answer" \(1..110\), "vibe_chips") Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 231.39 Td (\(1..4\), "show_deck_in_connect" }) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 220.89 Td (Out: UserProfileResponse) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 208.39 m 551.28 208.39 l S Q
+q 0.500 0.280 0.720 rg 42.00 191.39 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 194.89 Td (PATCH) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 194.39 Td (/api/v1/users/me/about) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 194.39 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 185.39 Td (In:  { "gender"?, "interests" \(1..6\), "relationship_preference":) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 174.89 Td ("datingAndFriends"|"datingOnly"|"friendsOnly" }) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 164.39 Td (Out: UserProfileResponse \(updates user's About Me profile & gender\)) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 151.89 m 551.28 151.89 l S Q
+q 0.500 0.280 0.720 rg 42.00 134.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 138.39 Td (PATCH) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 137.89 Td (/api/v1/users/me/privacy) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 137.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 128.89 Td (In:  { "visibility_mode": "campusOnly"|"matchesOnly", "mutual_reveal_enabled",) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 118.39 Td ("anonymous_confession_mode" }) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 107.89 Td (Out: UserProfileResponse) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 95.39 m 551.28 95.39 l S Q
+q 0.85 0.87 0.90 RG 0.5 w 40.00 32.00 m 555.28 32.00 l S Q
+BT /F1 8.0 Tf 0.45 0.48 0.55 rg 40.00 20.00 Td (Trashly Backend API Reference  |  Page 6 of 7) Tj ET
+endstream
+endobj
+17 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 16 0 R >>
+endobj
+18 0 obj
+<< /Length 2589 >>
+stream
+q 0.500 0.280 0.720 rg 42.00 785.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 789.39 Td (PATCH) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 788.89 Td (/api/v1/users/me/notifications) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 788.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 779.89 Td (In:  { "notif_matches", "notif_messages", "notif_confessions" }) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 769.39 Td (Out: UserProfileResponse) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 756.89 m 551.28 756.89 l S Q
+q 0.090 0.560 0.340 rg 42.00 739.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 743.39 Td (POST) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 742.89 Td (/api/v1/users/me/devices) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 742.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 733.89 Td (In:  { "platform": "android" | "ios", "push_token": "..." }) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 723.39 Td (Out: Upserts FCM/APNs device token; 204 No Content) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 710.89 m 551.28 710.89 l S Q
+q 0.090 0.560 0.340 rg 42.00 693.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 697.39 Td (POST) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 696.89 Td (/api/v1/support/feedback) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 522.28 696.89 Td ([Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 687.89 Td (In:  { "message": "..." }) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 677.39 Td (Out: Creates support_tickets row & enqueues admin alert; { "ticket_id": "sup_xxxxxxxx" }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 664.89 m 551.28 664.89 l S Q
+q 0.090 0.560 0.340 rg 42.00 647.89 44.00 13.00 re f Q
+BT /F2 7.80 Tf 1.000 1.000 1.000 rg 47.00 651.39 Td (POST) Tj ET
+BT /F3 8.80 Tf 0.080 0.100 0.150 rg 94.00 650.89 Td (/api/v1/admin/notifications/broadcast) Tj ET
+BT /F2 7.50 Tf 0.400 0.450 0.530 rg 495.28 650.89 Td ([Admin Bearer]) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 641.89 Td (In:  { "title", "body", "channel_id"?: "matches"|"messages"|"confessions", "route"?,) Tj ET
+BT /F1 8.00 Tf 0.250 0.280 0.340 rg 54.00 631.39 Td ("entity_id"? }) Tj ET
+BT /F1 8.00 Tf 0.150 0.220 0.320 rg 54.00 620.89 Td (Out: Fan-out enqueues fcm_push jobs for all active user_devices; { "enqueued_users": 0 }) Tj ET
+q 0.900 0.920 0.940 RG 0.50 w 44.00 608.39 m 551.28 608.39 l S Q
+q 0.85 0.87 0.90 RG 0.5 w 40.00 32.00 m 555.28 32.00 l S Q
+BT /F1 8.0 Tf 0.45 0.48 0.55 rg 40.00 20.00 Td (Trashly Backend API Reference  |  Page 7 of 7) Tj ET
+endstream
+endobj
+19 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 18 0 R >>
+endobj
+xref
+0 20
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000162 00000 n 
+0000000259 00000 n 
+0000000361 00000 n 
+0000000456 00000 n 
+0000008407 00000 n 
+0000008559 00000 n 
+0000017301 00000 n 
+0000017453 00000 n 
+0000026215 00000 n 
+0000026369 00000 n 
+0000034836 00000 n 
+0000034990 00000 n 
+0000044002 00000 n 
+0000044156 00000 n 
+0000052764 00000 n 
+0000052918 00000 n 
+0000055560 00000 n 
+trailer
+<< /Size 20 /Root 1 0 R >>
+startxref
+55714
+%%EOF
