@@ -61,7 +61,7 @@ struct CandidateRow {
     id: Uuid,
     avatar_emoji: String,
     handle: Option<String>,
-    gender: String,
+    gender: Option<String>,
     gender_label: String,
     is_nitw_student: bool,
     lead_prompt_label: String,
@@ -174,9 +174,17 @@ async fn fetch_candidate_profiles(
 }
 
 fn map_candidate_to_profile(c: CandidateRow) -> ConnectProfileDto {
-    let gender_label = if !c.gender.trim().is_empty() {
-        c.gender.clone()
-    } else if c.gender_label != "Not shared by Google" && c.gender_label != "Unavailable" {
+    let gender_label = if let Some(g) = c
+        .gender
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        g.to_string()
+    } else if !matches!(
+        c.gender_label.as_str(),
+        "Not found" | "Not set" | "Not shared by Google" | "Unavailable"
+    ) {
         c.gender_label.clone()
     } else {
         "Student".to_string()

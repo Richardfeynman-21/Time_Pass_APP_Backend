@@ -22,7 +22,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
-RUN useradd --system --create-home --uid 10001 trashly
+RUN useradd --system --create-home --uid 10001 trashly \
+    && mkdir -p /app/storage/media \
+    && chown -R trashly:trashly /app/storage
 
 COPY --from=builder /app/target/release/trashly-backend /usr/local/bin/trashly-backend
 COPY --from=builder /app/migrations /app/migrations

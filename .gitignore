@@ -14,8 +14,9 @@
 *.p12
 *.crt
 
-# Local PostgreSQL data cluster & logs
+# Local PostgreSQL data cluster, uploaded local media, & logs
 /database/
+/storage/
 *.log
 
 # TLS / Certbot runtime state

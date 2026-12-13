@@ -8,6 +8,8 @@ services:
     restart: unless-stopped
     env_file:
       - .env
+    volumes:
+      - media_storage:/app/storage
     mem_limit: 1500m
     memswap_limit: 2048m
     oom_score_adj: -300
@@ -49,3 +51,6 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+volumes:
+  media_storage:

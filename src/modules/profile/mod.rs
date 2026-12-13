@@ -475,14 +475,23 @@ async fn delete_my_account(
         .execute(&state.db)
         .await?;
 
-    if state.config.is_s3_configured() && !r2_keys.is_empty() {
-        let s3 = state.s3.clone();
-        let bucket = state.config.s3_bucket.clone();
-        tokio::spawn(async move {
-            for key in r2_keys {
-                let _ = s3.delete_object().bucket(&bucket).key(&key).send().await;
-            }
-        });
+    if !r2_keys.is_empty() {
+        if state.config.is_s3_configured() {
+            let s3 = state.s3.clone();
+            let bucket = state.config.s3_bucket.clone();
+            tokio::spawn(async move {
+                for key in r2_keys {
+                    let _ = s3.delete_object().bucket(&bucket).key(&key).send().await;
+                }
+            });
+        } else {
+            let local_dir = state.config.local_media_dir.clone();
+            tokio::spawn(async move {
+                for key in r2_keys {
+                    crate::modules::media::delete_local_media_file(&local_dir, &key).await;
+                }
+            });
+        }
     }
 
     Ok(StatusCode::NO_CONTENT)

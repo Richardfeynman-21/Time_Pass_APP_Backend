@@ -64,15 +64,6 @@ async fn main() -> anyhow::Result<()> {
     sqlx::migrate!("./migrations").run(&db).await?;
     tracing::info!("PostgreSQL migrations applied successfully");
 
-    // Temporary separate students DB until boys/girls tables are merged into the main database.
-    let students_db = match config.students_database_url.as_deref() {
-        Some(url) => PgPoolOptions::new()
-            .max_connections(5)
-            .acquire_timeout(Duration::from_secs(3))
-            .connect_lazy(url)?,
-        None => db.clone(),
-    };
-
     let s3 = build_s3_client(&config).await;
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
@@ -87,7 +78,6 @@ async fn main() -> anyhow::Result<()> {
 
     let state = AppState {
         db,
-        students_db,
         config: config.clone(),
         s3,
         http,

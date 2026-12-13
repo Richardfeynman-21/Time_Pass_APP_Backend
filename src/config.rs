@@ -5,8 +5,6 @@ pub struct Config {
     pub host: String,
     pub port: u16,
     pub database_url: String,
-    /// Temporary separate DB for student roll->gender lookup; falls back to main `db` when unset.
-    pub students_database_url: Option<String>,
     pub cors_allowed_origins: String,
 
     pub jwt_secret: String,
@@ -27,6 +25,8 @@ pub struct Config {
     pub s3_access_key_id: String,
     pub s3_secret_access_key: String,
     pub media_public_base_url: String,
+    pub local_media_dir: String,
+    pub public_base_url: String,
 
     pub fcm_project_id: String,
     pub fcm_service_account_path: String,
@@ -47,10 +47,6 @@ impl Config {
 
         let database_url = env::var("DATABASE_URL")
             .map_err(|_| anyhow::anyhow!("DATABASE_URL must be set"))?;
-        let students_database_url = env::var("STUDENTS_DATABASE_URL")
-            .ok()
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty());
         let jwt_secret = env::var("JWT_SECRET")
             .map_err(|_| anyhow::anyhow!("JWT_SECRET must be set"))?;
 
@@ -64,7 +60,6 @@ impl Config {
             host,
             port,
             database_url,
-            students_database_url,
             cors_allowed_origins: env_or("CORS_ALLOWED_ORIGINS", "*"),
             jwt_secret,
             jwt_access_ttl_seconds: env_or("JWT_ACCESS_TTL_SECONDS", "900")
@@ -91,6 +86,10 @@ impl Config {
             s3_access_key_id: env_or("S3_ACCESS_KEY_ID", ""),
             s3_secret_access_key: env_or("S3_SECRET_ACCESS_KEY", ""),
             media_public_base_url: env_or("MEDIA_PUBLIC_BASE_URL", "")
+                .trim_end_matches('/')
+                .to_string(),
+            local_media_dir: env_or("LOCAL_MEDIA_DIR", "./storage/media"),
+            public_base_url: env_or("PUBLIC_BASE_URL", "")
                 .trim_end_matches('/')
                 .to_string(),
             fcm_project_id: env_or("FCM_PROJECT_ID", ""),

@@ -424,7 +424,10 @@ async fn create_confession(
     .fetch_one(&mut *tx)
     .await?;
 
-    let gender_label = if user_meta.0 == "Not shared by Google" || user_meta.0 == "Unavailable" {
+    let gender_label = if matches!(
+        user_meta.0.as_str(),
+        "Not found" | "Not set" | "Not shared by Google" | "Unavailable"
+    ) {
         "Anonymous".to_string()
     } else {
         user_meta.0

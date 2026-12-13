@@ -1,5 +1,6 @@
 use std::{
-    path::PathBuf,
+    io::SeekFrom,
+    path::{Component, Path as FsPath, PathBuf},
     time::Duration,
 };
 
@@ -8,12 +9,23 @@ use aws_sdk_s3::{
     primitives::ByteStream,
 };
 use axum::{
-    extract::{Multipart, Path, State},
-    routing::{get, post},
+    body::Body,
+    extract::{Multipart, Path, Query, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::Response,
+    routing::{get, post, put},
     Json, Router,
 };
+use bytes::Bytes;
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use tokio::{fs, process::Command};
+use sha2::{Digest, Sha256};
+use tokio::{
+    fs,
+    io::{AsyncReadExt, AsyncSeekExt},
+    process::Command,
+};
+use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
 use crate::{
@@ -35,6 +47,8 @@ pub fn router() -> Router<AppState> {
         .route("/media/presign", post(presign_media_upload))
         .route("/media/whisper-audio", post(upload_whisper_audio))
         .route("/media/audio/{media_id}", get(get_audio_stream_url))
+        .route("/media/local-upload/{media_id}", put(upload_local_media))
+        .route("/media/files/{media_id}", get(serve_local_media))
 }
 
 #[derive(Debug, Deserialize)]
@@ -54,6 +68,7 @@ struct PresignResponse {
 async fn presign_media_upload(
     auth: AuthUser,
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(req): Json<PresignRequest>,
 ) -> AppResult<Json<PresignResponse>> {
     if req.size_bytes <= 0 {
@@ -145,29 +160,41 @@ async fn presign_media_upload(
         )));
     }
 
-    if !state.config.is_s3_configured() {
-        return Err(AppError::Internal(
-            "Object storage credentials are not configured.".to_string(),
-        ));
-    }
-
     let media_id = format!("med_{}", Uuid::new_v4().simple());
     let r2_key = format!("uploads/{}/{}.{}", auth.user_id, media_id, ext);
-    let public_url = build_public_url(&state, &r2_key);
 
-    let presign_cfg = PresigningConfig::expires_in(Duration::from_secs(600))
-        .map_err(|e| AppError::Internal(format!("Presign config error: {e}")))?;
+    let (upload_url, public_url) = if state.config.is_s3_configured() {
+        let public_url = build_public_url(&state, &r2_key);
+        let presign_cfg = PresigningConfig::expires_in(Duration::from_secs(600))
+            .map_err(|e| AppError::Internal(format!("Presign config error: {e}")))?;
 
-    let presigned = state
-        .s3
-        .put_object()
-        .bucket(&state.config.s3_bucket)
-        .key(&r2_key)
-        .content_type(&req.content_type)
-        .content_length(req.size_bytes)
-        .presigned(presign_cfg)
-        .await
-        .map_err(|e| AppError::Internal(format!("Failed to generate presigned URL: {e}")))?;
+        let presigned = state
+            .s3
+            .put_object()
+            .bucket(&state.config.s3_bucket)
+            .key(&r2_key)
+            .content_type(&req.content_type)
+            .content_length(req.size_bytes)
+            .presigned(presign_cfg)
+            .await
+            .map_err(|e| AppError::Internal(format!("Failed to generate presigned URL: {e}")))?;
+
+        (presigned.uri().to_string(), public_url)
+    } else {
+        let base_url = resolve_server_base_url(&state, &headers);
+        let exp = Utc::now().timestamp() + 600;
+        let sig = sign_local_upload(
+            &state.config.jwt_secret,
+            &media_id,
+            exp,
+            &req.content_type,
+            req.size_bytes,
+        );
+        (
+            format!("{base_url}/api/v1/media/local-upload/{media_id}?exp={exp}&sig={sig}"),
+            format!("{base_url}/api/v1/media/files/{media_id}"),
+        )
+    };
 
     sqlx::query(
         r#"
@@ -187,7 +214,7 @@ async fn presign_media_upload(
 
     Ok(Json(PresignResponse {
         media_id,
-        upload_url: presigned.uri().to_string(),
+        upload_url,
         public_url,
     }))
 }
@@ -214,6 +241,7 @@ impl Drop for TempDirGuard {
 async fn upload_whisper_audio(
     auth: AuthUser,
     State(state): State<AppState>,
+    headers: HeaderMap,
     mut multipart: Multipart,
 ) -> AppResult<Json<WhisperAudioResponse>> {
     let recent_audio_count: i64 = sqlx::query_scalar(
@@ -298,12 +326,6 @@ async fn upload_whisper_audio(
         return Err(AppError::validation_field(
             "file",
             "Uploaded file does not match a valid audio container format (m4a, aac, opus, ogg, mp3, wav).",
-        ));
-    }
-
-    if !state.config.is_s3_configured() {
-        return Err(AppError::Internal(
-            "Object storage credentials are not configured.".to_string(),
         ));
     }
 
@@ -395,18 +417,24 @@ async fn upload_whisper_audio(
 
     let media_id = format!("aud_{}", Uuid::new_v4().simple());
     let r2_key = format!("whispers/{}/{}.m4a", auth.user_id, media_id);
-    let audio_url = build_public_url(&state, &r2_key);
-
-    state
-        .s3
-        .put_object()
-        .bucket(&state.config.s3_bucket)
-        .key(&r2_key)
-        .content_type("audio/mp4")
-        .body(ByteStream::from(modulated_bytes))
-        .send()
-        .await
-        .map_err(|e| AppError::Internal(format!("Failed to upload modulated audio to R2: {e}")))?;
+    let audio_url = if state.config.is_s3_configured() {
+        let url = build_public_url(&state, &r2_key);
+        state
+            .s3
+            .put_object()
+            .bucket(&state.config.s3_bucket)
+            .key(&r2_key)
+            .content_type("audio/mp4")
+            .body(ByteStream::from(modulated_bytes))
+            .send()
+            .await
+            .map_err(|e| AppError::Internal(format!("Failed to upload modulated audio to R2: {e}")))?;
+        url
+    } else {
+        write_local_media_file(&state.config.local_media_dir, &r2_key, &modulated_bytes).await?;
+        let base_url = resolve_server_base_url(&state, &headers);
+        format!("{base_url}/api/v1/media/files/{media_id}")
+    };
 
     sqlx::query(
         r#"
@@ -458,7 +486,9 @@ async fn get_audio_stream_url(
         return Err(AppError::NotFound("Audio asset not found.".to_string()));
     };
 
-    let stream_url = if !state.config.media_public_base_url.is_empty() {
+    let stream_url = if !state.config.is_s3_configured()
+        || !state.config.media_public_base_url.is_empty()
+    {
         public_url
     } else {
         let presign_cfg = PresigningConfig::expires_in(Duration::from_secs(900))
@@ -569,4 +599,347 @@ fn compute_rms_waveform(pcm_bytes: &[u8], bars: usize) -> Vec<f64> {
         .into_iter()
         .map(|v| ((v / max_val) * 0.88 + 0.12).clamp(0.12, 1.0))
         .collect()
+}
+
+#[derive(Debug, Deserialize)]
+struct LocalUploadQuery {
+    exp: i64,
+    sig: String,
+}
+
+async fn upload_local_media(
+    State(state): State<AppState>,
+    Path(media_id): Path<String>,
+    Query(q): Query<LocalUploadQuery>,
+    body: Bytes,
+) -> AppResult<StatusCode> {
+    if Utc::now().timestamp() > q.exp {
+        return Err(AppError::Unauthorized("Upload URL has expired.".to_string()));
+    }
+
+    let row: Option<(String, String, i64)> = sqlx::query_as(
+        "SELECT r2_key, content_type, size_bytes FROM media_assets WHERE id = $1",
+    )
+    .bind(&media_id)
+    .fetch_optional(&state.db)
+    .await?;
+
+    let Some((r2_key, content_type, expected_size)) = row else {
+        return Err(AppError::NotFound("Media asset not found.".to_string()));
+    };
+
+    if !verify_local_upload(
+        &state.config.jwt_secret,
+        &media_id,
+        q.exp,
+        &content_type,
+        expected_size,
+        &q.sig,
+    ) {
+        return Err(AppError::Unauthorized(
+            "Invalid upload signature.".to_string(),
+        ));
+    }
+
+    if body.is_empty() || body.len() as i64 > expected_size || body.len() as i64 > MAX_VIDEO_BYTES {
+        return Err(AppError::validation_field(
+            "file",
+            "Uploaded media payload does not match allowed size.",
+        ));
+    }
+
+    write_local_media_file(&state.config.local_media_dir, &r2_key, &body).await?;
+    Ok(StatusCode::OK)
+}
+
+async fn serve_local_media(
+    State(state): State<AppState>,
+    Path(media_id): Path<String>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT r2_key, content_type FROM media_assets WHERE id = $1",
+    )
+    .bind(&media_id)
+    .fetch_optional(&state.db)
+    .await?;
+
+    let Some((r2_key, content_type)) = row else {
+        return Err(AppError::NotFound("Media not found.".to_string()));
+    };
+
+    let path = resolve_local_media_path(&state.config.local_media_dir, &r2_key)
+        .ok_or_else(|| AppError::NotFound("Media not found.".to_string()))?;
+
+    let mut file = fs::File::open(&path)
+        .await
+        .map_err(|_| AppError::NotFound("Media file not found.".to_string()))?;
+    let file_size = file
+        .metadata()
+        .await
+        .map_err(|e| AppError::Internal(format!("Failed to stat media file: {e}")))?
+        .len();
+
+    let content_type_hdr = HeaderValue::from_str(&content_type)
+        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+
+    if let Some(range_raw) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+        if let Some((start, end)) = parse_byte_range(range_raw, file_size) {
+            let chunk_len = end - start + 1;
+            file.seek(SeekFrom::Start(start))
+                .await
+                .map_err(|e| AppError::Internal(format!("Failed to seek media file: {e}")))?;
+
+            let stream = ReaderStream::new(file.take(chunk_len));
+            let mut resp = Response::new(Body::from_stream(stream));
+            *resp.status_mut() = StatusCode::PARTIAL_CONTENT;
+            let resp_headers = resp.headers_mut();
+            resp_headers.insert(header::CONTENT_TYPE, content_type_hdr);
+            resp_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+            resp_headers.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=86400"),
+            );
+            if let Ok(len_val) = HeaderValue::from_str(&chunk_len.to_string()) {
+                resp_headers.insert(header::CONTENT_LENGTH, len_val);
+            }
+            if let Ok(range_val) =
+                HeaderValue::from_str(&format!("bytes {start}-{end}/{file_size}"))
+            {
+                resp_headers.insert(header::CONTENT_RANGE, range_val);
+            }
+            return Ok(resp);
+        }
+    }
+
+    let stream = ReaderStream::new(file);
+    let mut resp = Response::new(Body::from_stream(stream));
+    *resp.status_mut() = StatusCode::OK;
+    let resp_headers = resp.headers_mut();
+    resp_headers.insert(header::CONTENT_TYPE, content_type_hdr);
+    resp_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    resp_headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=86400"),
+    );
+    if let Ok(len_val) = HeaderValue::from_str(&file_size.to_string()) {
+        resp_headers.insert(header::CONTENT_LENGTH, len_val);
+    }
+    Ok(resp)
+}
+
+fn parse_byte_range(header_val: &str, total: u64) -> Option<(u64, u64)> {
+    if total == 0 {
+        return None;
+    }
+    let spec = header_val.trim().strip_prefix("bytes=")?;
+    let (start_str, end_str) = spec.split_once('-')?;
+    if start_str.is_empty() {
+        let suffix: u64 = end_str.parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        let start = total.saturating_sub(suffix);
+        Some((start, total - 1))
+    } else {
+        let start: u64 = start_str.parse().ok()?;
+        if start >= total {
+            return None;
+        }
+        let end = if end_str.is_empty() {
+            total - 1
+        } else {
+            end_str.parse::<u64>().ok()?.min(total - 1)
+        };
+        if end < start {
+            return None;
+        }
+        Some((start, end))
+    }
+}
+
+fn resolve_server_base_url(state: &AppState, headers: &HeaderMap) -> String {
+    if !state.config.public_base_url.is_empty() {
+        return state.config.public_base_url.clone();
+    }
+
+    let scheme = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| *s == "http" || *s == "https")
+        .unwrap_or("http");
+
+    let host = headers
+        .get("x-forwarded-host")
+        .or_else(|| headers.get(header::HOST))
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| format!("127.0.0.1:{}", state.config.port));
+
+    format!("{scheme}://{host}")
+}
+
+/// Safely resolves a relative object key inside `base_dir`, rejecting traversal components.
+pub fn resolve_local_media_path(base_dir: &str, object_key: &str) -> Option<PathBuf> {
+    if object_key.trim().is_empty() || object_key.contains('\\') {
+        return None;
+    }
+    let rel = FsPath::new(object_key);
+    if rel.is_absolute() {
+        return None;
+    }
+    let mut out = PathBuf::from(base_dir);
+    for comp in rel.components() {
+        match comp {
+            Component::Normal(seg) => out.push(seg),
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+async fn write_local_media_file(base_dir: &str, object_key: &str, bytes: &[u8]) -> AppResult<()> {
+    let path = resolve_local_media_path(base_dir, object_key)
+        .ok_or_else(|| AppError::Internal("Invalid local media path".to_string()))?;
+
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .await
+            .map_err(|e| AppError::Internal(format!("Failed to create media dir: {e}")))?;
+    }
+
+    let tmp_path = path.with_extension("tmp");
+    fs::write(&tmp_path, bytes)
+        .await
+        .map_err(|e| AppError::Internal(format!("Failed to write local media file: {e}")))?;
+    fs::rename(&tmp_path, &path)
+        .await
+        .map_err(|e| AppError::Internal(format!("Failed to persist local media file: {e}")))?;
+    Ok(())
+}
+
+/// Deletes a locally stored media file if present (ignores missing files).
+pub async fn delete_local_media_file(base_dir: &str, object_key: &str) {
+    if let Some(path) = resolve_local_media_path(base_dir, object_key) {
+        let _ = fs::remove_file(path).await;
+    }
+}
+
+fn hmac_sha256(secret: &[u8], message: &[u8]) -> [u8; 32] {
+    const BLOCK_SIZE: usize = 64;
+    let mut key_block = [0u8; BLOCK_SIZE];
+    if secret.len() > BLOCK_SIZE {
+        let hashed = Sha256::digest(secret);
+        key_block[..32].copy_from_slice(&hashed);
+    } else {
+        key_block[..secret.len()].copy_from_slice(secret);
+    }
+
+    let mut ipad = [0x36u8; BLOCK_SIZE];
+    let mut opad = [0x5cu8; BLOCK_SIZE];
+    for i in 0..BLOCK_SIZE {
+        ipad[i] ^= key_block[i];
+        opad[i] ^= key_block[i];
+    }
+
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(message);
+    let inner_digest = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_digest);
+    outer.finalize().into()
+}
+
+fn sign_local_upload(
+    secret: &str,
+    media_id: &str,
+    exp: i64,
+    content_type: &str,
+    size_bytes: i64,
+) -> String {
+    let payload = format!("{media_id}:{exp}:{content_type}:{size_bytes}");
+    let mac = hmac_sha256(secret.as_bytes(), payload.as_bytes());
+    hex::encode(mac)
+}
+
+fn verify_local_upload(
+    secret: &str,
+    media_id: &str,
+    exp: i64,
+    content_type: &str,
+    size_bytes: i64,
+    provided_hex: &str,
+) -> bool {
+    let Ok(provided) = hex::decode(provided_hex.trim()) else {
+        return false;
+    };
+    let expected = sign_local_upload(secret, media_id, exp, content_type, size_bytes);
+    let Ok(expected_bytes) = hex::decode(expected) else {
+        return false;
+    };
+    if provided.len() != expected_bytes.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (a, b) in provided.iter().zip(expected_bytes.iter()) {
+        diff |= a ^ b;
+    }
+    diff == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_upload_hmac_roundtrip_and_tamper_rejection() {
+        let sig = sign_local_upload("super-secret", "med_123", 1_900_000_000, "image/jpeg", 4096);
+        assert!(verify_local_upload(
+            "super-secret",
+            "med_123",
+            1_900_000_000,
+            "image/jpeg",
+            4096,
+            &sig
+        ));
+        assert!(!verify_local_upload(
+            "super-secret",
+            "med_999",
+            1_900_000_000,
+            "image/jpeg",
+            4096,
+            &sig
+        ));
+        assert!(!verify_local_upload(
+            "wrong-secret",
+            "med_123",
+            1_900_000_000,
+            "image/jpeg",
+            4096,
+            &sig
+        ));
+    }
+
+    #[test]
+    fn local_media_path_blocks_traversal() {
+        assert!(resolve_local_media_path("./storage/media", "../../etc/passwd").is_none());
+        assert!(resolve_local_media_path("./storage/media", "/abs/path.jpg").is_none());
+        assert!(resolve_local_media_path("./storage/media", "uploads/u1/med_1.jpg").is_some());
+    }
+
+    #[test]
+    fn byte_range_parsing_handles_standard_and_suffix_ranges() {
+        assert_eq!(parse_byte_range("bytes=0-499", 1000), Some((0, 499)));
+        assert_eq!(parse_byte_range("bytes=500-", 1000), Some((500, 999)));
+        assert_eq!(parse_byte_range("bytes=-200", 1000), Some((800, 999)));
+        assert_eq!(parse_byte_range("bytes=1000-", 1000), None);
+    }
 }

@@ -19,7 +19,7 @@ pub struct UserRow {
     pub is_nitw_student: bool,
     pub domain_label: String,
     pub cohort_badge: String,
-    pub gender: String,
+    pub gender: Option<String>,
     pub gender_label: String,
     pub granted_scopes: Vec<String>,
     pub handle: Option<String>,
@@ -54,7 +54,7 @@ pub struct DeckDto {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AboutMeDto {
-    pub gender: String,
+    pub gender: Option<String>,
     pub interests: Vec<String>,
     pub relationship_preference: String,
 }

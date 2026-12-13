@@ -58,7 +58,6 @@ pub struct OAuthSessionRecord {
 #[derive(Clone)]
 pub struct AppState {
     pub db: PgPool,
-    pub students_db: PgPool,
     pub config: Arc<Config>,
     pub s3: S3Client,
     pub http: reqwest::Client,

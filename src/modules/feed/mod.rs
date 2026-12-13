@@ -170,9 +170,10 @@ fn map_feed_post_row(
     } else {
         None
     };
-    let gender_label = if r.author_gender_label == "Not shared by Google"
-        || r.author_gender_label == "Unavailable"
-    {
+    let gender_label = if matches!(
+        r.author_gender_label.as_str(),
+        "Not found" | "Not set" | "Not shared by Google" | "Unavailable"
+    ) {
         None
     } else {
         Some(r.author_gender_label.clone())

@@ -133,6 +133,9 @@ async fn purge_orphan_media(state: &AppState) {
                 tracing::warn!(media_id = %media_id, error = %e, "Failed to delete orphan R2 object");
                 continue;
             }
+        } else {
+            crate::modules::media::delete_local_media_file(&state.config.local_media_dir, &r2_key)
+                .await;
         }
 
         let _ = sqlx::query("DELETE FROM media_assets WHERE id = $1")

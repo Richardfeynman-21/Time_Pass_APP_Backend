@@ -23,7 +23,10 @@ use crate::{
     middleware::auth::{
         generate_refresh_token, hash_refresh_token, mint_access_token, AuthUser,
     },
-    modules::profile::models::{fetch_user_profile, UserProfileResponse, UserRow},
+    modules::{
+        notifications::enqueue_admin_alert,
+        profile::models::{fetch_user_profile, UserProfileResponse, UserRow},
+    },
     state::{
         AppState, OAuthSessionRecord, OAuthSessionStatus, VerifiedCampusProfilePayload,
     },
@@ -443,9 +446,9 @@ async fn complete_google_oauth(
     let cohort_badge = "Permanently locked".to_string();
     let mode_str = "student";
     let roll_no = extract_roll_no_from_email(&email);
-    let resolved_gender = lookup_gender_by_roll_no(&state.students_db, &roll_no).await;
-    let gender_val = resolved_gender.unwrap_or("");
-    let gender_label_val = resolved_gender.unwrap_or("Not set");
+    let resolved_gender = lookup_gender_by_roll_no(&state.db, &roll_no).await;
+    let gender_val: Option<&str> = resolved_gender;
+    let gender_label_val = resolved_gender.unwrap_or("Not found");
 
     let user: UserRow = sqlx::query_as(
         r#"
@@ -462,8 +465,8 @@ async fn complete_google_oauth(
             is_nitw_student = EXCLUDED.is_nitw_student,
             domain_label = EXCLUDED.domain_label,
             cohort_badge = EXCLUDED.cohort_badge,
-            gender = CASE WHEN EXCLUDED.gender <> '' THEN EXCLUDED.gender ELSE users.gender END,
-            gender_label = CASE WHEN EXCLUDED.gender <> '' THEN EXCLUDED.gender_label ELSE users.gender_label END,
+            gender = COALESCE(EXCLUDED.gender, users.gender),
+            gender_label = CASE WHEN EXCLUDED.gender IS NOT NULL THEN EXCLUDED.gender_label ELSE users.gender_label END,
             granted_scopes = EXCLUDED.granted_scopes,
             last_active_at = NOW(),
             updated_at = NOW()
@@ -490,6 +493,40 @@ async fn complete_google_oauth(
     .fetch_one(&state.db)
     .await
     .map_err(|e| format!("Failed to persist user account: {e}"))?;
+
+    if user.gender.as_deref().map(str::trim).unwrap_or("").is_empty() {
+        let display_name = if user.real_name.trim().is_empty() {
+            "Unknown Name"
+        } else {
+            user.real_name.trim()
+        };
+        let roll_display = if user.roll_no.trim().is_empty() {
+            "Unknown Roll"
+        } else {
+            user.roll_no.trim()
+        };
+        let _ = enqueue_admin_alert(
+            &state.db,
+            &state.config,
+            &state.notif_notify,
+            "gender_verification",
+            Some(&format!("gender_verify:{}", user.id)),
+            &format!("[Trashly] Gender Verification Needed: {display_name} ({roll_display})"),
+            &format!(
+                "A student signed in whose roll number was not found in public.boys/public.girls.\n\nUser ID: {}\nName: {}\nEmail: {}\nRoll No: {}\nGender: null\nGender Label: {}\n\nPlease verify and update their gender via the Admin Portal once available.",
+                user.id, display_name, user.email, roll_display, user.gender_label
+            ),
+            json!({
+                "user_id": user.id,
+                "real_name": user.real_name,
+                "email": user.email,
+                "roll_no": user.roll_no,
+                "gender": Value::Null,
+                "gender_label": user.gender_label,
+            }),
+        )
+        .await;
+    }
 
     let access_token = mint_access_token(&state.config, user.id, &user.role)
         .map_err(|e| e.to_string())?;
@@ -582,8 +619,10 @@ async fn get_me(auth: AuthUser, State(state): State<AppState>) -> AppResult<Json
     .fetch_one(&state.db)
     .await?;
 
-    if user.gender.trim().is_empty() && !user.roll_no.trim().is_empty() {
-        if let Some(resolved) = lookup_gender_by_roll_no(&state.students_db, &user.roll_no).await {
+    if user.gender.as_deref().map(str::trim).unwrap_or("").is_empty()
+        && !user.roll_no.trim().is_empty()
+    {
+        if let Some(resolved) = lookup_gender_by_roll_no(&state.db, &user.roll_no).await {
             let _ = sqlx::query(
                 "UPDATE users SET gender = $2, gender_label = $2, updated_at = NOW() WHERE id = $1",
             )
@@ -591,7 +630,7 @@ async fn get_me(auth: AuthUser, State(state): State<AppState>) -> AppResult<Json
             .bind(resolved)
             .execute(&state.db)
             .await;
-            user.gender = resolved.to_string();
+            user.gender = Some(resolved.to_string());
             user.gender_label = resolved.to_string();
             state.hot_cache.invalidate_feeds();
             state.hot_cache.invalidate_confessions();
@@ -1018,11 +1057,10 @@ fn html_escape(input: &str) -> String {
         .replace('\'', "&#x27;")
 }
 
-/// Temporary student gender lookup against `public.boys` and `public.girls` partitioned by `year_prefix`.
-/// Uses `state.students_db`, which targets `STUDENTS_DATABASE_URL` when configured and falls back
-/// to the main `db` pool automatically once the tables are merged in production.
+/// Student gender lookup against `public.boys` and `public.girls` (partitioned by `year_prefix`)
+/// inside the primary application database.
 pub async fn lookup_gender_by_roll_no(
-    students_db: &PgPool,
+    db: &PgPool,
     roll_no: &str,
 ) -> Option<&'static str> {
     let normalized = roll_no.trim().to_ascii_uppercase();
@@ -1045,7 +1083,7 @@ pub async fn lookup_gender_by_roll_no(
     )
     .bind(year_prefix)
     .bind(&normalized)
-    .fetch_optional(students_db)
+    .fetch_optional(db)
     .await;
 
     match result {
@@ -1053,7 +1091,7 @@ pub async fn lookup_gender_by_roll_no(
         Ok(Some(g)) if g == "Male" => Some("Male"),
         Ok(_) => None,
         Err(e) => {
-            tracing::warn!(error = %e, "Students DB gender lookup skipped");
+            tracing::warn!(error = %e, "Student gender lookup against public.boys/public.girls skipped");
             None
         }
     }
