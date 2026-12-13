@@ -131,6 +131,7 @@ async fn fetch_candidate_profiles(
         WHERE u.id <> $1
           AND u.handle IS NOT NULL
           AND u.show_deck_in_connect = TRUE
+          AND TRIM(u.lead_prompt_answer) <> ''
           AND u.visibility_mode <> 'matchesOnly'
           AND $2 = TRUE
           AND NOT EXISTS (

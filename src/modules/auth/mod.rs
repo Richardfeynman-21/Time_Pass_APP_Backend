@@ -136,6 +136,12 @@ async fn start_google_oauth(
         .join("&");
 
     let auth_url = format!("{GOOGLE_AUTH_URL}?{query}");
+    tracing::info!(
+        session_id = %session_id,
+        redirect_uri = %state.config.google_redirect_uri,
+        hd_hint = %state.config.google_hd_hint,
+        "Started Google OAuth PKCE session"
+    );
 
     Ok(Json(StartOAuthResponse {
         session_id,
@@ -147,14 +153,14 @@ async fn start_google_oauth(
 }
 
 #[derive(Debug, Deserialize)]
-struct CallbackQuery {
+pub struct CallbackQuery {
     code: Option<String>,
     state: Option<String>,
     error: Option<String>,
     error_description: Option<String>,
 }
 
-async fn google_oauth_callback(
+pub async fn google_oauth_callback(
     State(state): State<AppState>,
     Query(q): Query<CallbackQuery>,
 ) -> impl IntoResponse {
@@ -213,6 +219,12 @@ async fn google_oauth_callback(
     }
 
     if let Some(err) = q.error {
+        tracing::warn!(
+            session_id = %session_id,
+            oauth_error = %err,
+            error_description = ?q.error_description,
+            "Google OAuth callback returned error"
+        );
         let is_cancelled = err == "access_denied";
         record.status = if is_cancelled {
             OAuthSessionStatus::Cancelled
@@ -252,6 +264,11 @@ async fn google_oauth_callback(
 
     match complete_google_oauth(&state, &code, &record).await {
         Ok((user_id, access_token, refresh_token, verified_profile)) => {
+            tracing::info!(
+                session_id = %session_id,
+                user_id = %user_id,
+                "Google OAuth verification succeeded"
+            );
             record.status = OAuthSessionStatus::Completed;
             record.user_id = Some(user_id);
             record.access_token = Some(access_token);
@@ -271,6 +288,11 @@ async fn google_oauth_callback(
             )
         }
         Err(msg) => {
+            tracing::warn!(
+                session_id = %session_id,
+                reason = %msg,
+                "Google OAuth verification failed"
+            );
             record.status = OAuthSessionStatus::Failed;
             record.error_message = Some(msg.clone());
             state.oauth_sessions.insert(session_id, record);
