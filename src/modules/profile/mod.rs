@@ -26,7 +26,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/users/me", get(get_my_profile).patch(patch_my_profile).delete(delete_my_account))
         .route("/users/me/handle", patch(patch_my_handle))
-        .route("/users/me/deck", put(put_my_deck).patch(put_my_deck))
+        .route("/users/me/deck", put(put_my_deck))
         .route("/users/me/about", patch(patch_my_about))
         .route("/users/me/privacy", patch(patch_my_privacy))
         .route("/users/me/notifications", patch(patch_my_notifications))
