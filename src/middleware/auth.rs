@@ -13,17 +13,15 @@ use crate::{config::Config, error::AppError, state::AppState};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AccessTokenClaims {
     pub sub: Uuid,
-    pub role: String,
     pub iat: usize,
     pub exp: usize,
 }
 
-pub fn mint_access_token(config: &Config, user_id: Uuid, role: &str) -> Result<String, AppError> {
+pub fn mint_access_token(config: &Config, user_id: Uuid) -> Result<String, AppError> {
     let now = Utc::now().timestamp() as usize;
     let exp = now + (config.jwt_access_ttl_seconds.max(60) as usize);
     let claims = AccessTokenClaims {
         sub: user_id,
-        role: role.to_string(),
         iat: now,
         exp,
     };
@@ -63,7 +61,6 @@ pub fn generate_refresh_token() -> String {
 #[derive(Debug, Clone)]
 pub struct AuthUser {
     pub user_id: Uuid,
-    pub role: String,
 }
 
 impl<S> FromRequestParts<S> for AuthUser
@@ -93,18 +90,19 @@ where
         let claims = verify_access_token(&app_state.config, token)?;
 
         // Verify user still exists (important after DELETE /users/me).
-        let role: Option<String> = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id = $1)")
             .bind(claims.sub)
-            .fetch_optional(&app_state.db)
+            .fetch_one(&app_state.db)
             .await?;
 
-        let role = role.ok_or_else(|| {
-            AppError::Unauthorized("Account no longer exists or session invalidated.".to_string())
-        })?;
+        if !exists {
+            return Err(AppError::Unauthorized(
+                "Account no longer exists or session invalidated.".to_string(),
+            ));
+        }
 
         Ok(Self {
             user_id: claims.sub,
-            role,
         })
     }
 }
@@ -123,14 +121,10 @@ where
     type Rejection = AppError;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        let auth = AuthUser::from_request_parts(parts, state).await?;
-        if auth.role != "admin" {
-            return Err(AppError::Forbidden(
-                "Administrator privileges required.".to_string(),
-            ));
-        }
-        Ok(Self {
-            user_id: auth.user_id,
-        })
+        let _auth = AuthUser::from_request_parts(parts, state).await?;
+        // Admins will be stored in a separate admins table; deny until admin table is wired.
+        Err(AppError::Forbidden(
+            "Administrator privileges required.".to_string(),
+        ))
     }
 }

@@ -16,12 +16,12 @@ use crate::{
     error::{AppError, AppResult},
     middleware::{anti_doxx::validate_no_doxx, auth::AuthUser},
     modules::{
-        feed::{fetch_single_post_row, hydrate_feed_posts, FeedPostDto},
+        feed::FeedPostDto,
         notifications::{enqueue_fcm_push, FcmPushRequest},
     },
     pagination::{clamp_limit, Cursor, PaginatedResponse},
     state::AppState,
-    utils::{compute_hot_score, format_at_handle, format_time_ago},
+    utils::{format_at_handle, format_time_ago},
 };
 
 pub fn router() -> Router<AppState> {
@@ -50,7 +50,6 @@ pub struct ConfessionItemDto {
     pub gender_label: String,
     pub time_ago: String,
     pub body: String,
-    pub hostel_clue: String,
     pub first_letter_clue: String,
     pub branch_clue: String,
     pub custom_clues: Option<Vec<String>>,
@@ -65,16 +64,17 @@ pub struct ConfessionRow {
     id: Uuid,
     number: i32,
     body: String,
-    hostel_clue: String,
-    first_letter_clue: String,
-    branch_clue: String,
+    first_letter_clue: Option<String>,
+    branch_clue: Option<String>,
     custom_clues: Option<Vec<String>>,
     post_without_clues: bool,
-    gender_label: String,
+    score: i32,
     guess_count: i32,
     is_featured: bool,
     created_at: DateTime<Utc>,
     author_handle: Option<String>,
+    author_gender: Option<String>,
+    author_is_nitw: bool,
     anonymous_confession_mode: bool,
 }
 
@@ -153,10 +153,11 @@ async fn fetch_confessions_page_1(db: &PgPool) -> AppResult<CachedConfessionsPag
     let rows: Vec<ConfessionRow> = sqlx::query_as(
         r#"
         SELECT
-            c.id, c.number, c.body, c.hostel_clue, c.first_letter_clue, c.branch_clue,
-            c.custom_clues, c.post_without_clues, c.gender_label, c.guess_count,
+            c.id, c.number, c.body, c.first_letter_clue, c.branch_clue,
+            c.custom_clues, c.post_without_clues, c.score, c.guess_count,
             c.is_featured, c.created_at,
-            u.handle AS author_handle, u.anonymous_confession_mode
+            u.handle AS author_handle, u.gender AS author_gender,
+            u.is_nitw_student AS author_is_nitw, u.anonymous_confession_mode
         FROM confessions c
         JOIN users u ON u.id = c.author_id
         WHERE NOT c.is_hidden
@@ -233,10 +234,11 @@ async fn list_confessions(
     let rows: Vec<ConfessionRow> = sqlx::query_as(
         r#"
         SELECT
-            c.id, c.number, c.body, c.hostel_clue, c.first_letter_clue, c.branch_clue,
-            c.custom_clues, c.post_without_clues, c.gender_label, c.guess_count,
+            c.id, c.number, c.body, c.first_letter_clue, c.branch_clue,
+            c.custom_clues, c.post_without_clues, c.score, c.guess_count,
             c.is_featured, c.created_at,
-            u.handle AS author_handle, u.anonymous_confession_mode
+            u.handle AS author_handle, u.gender AS author_gender,
+            u.is_nitw_student AS author_is_nitw, u.anonymous_confession_mode
         FROM confessions c
         JOIN users u ON u.id = c.author_id
         WHERE NOT c.is_hidden
@@ -297,10 +299,11 @@ async fn get_confession(
     let row: ConfessionRow = sqlx::query_as(
         r#"
         SELECT
-            c.id, c.number, c.body, c.hostel_clue, c.first_letter_clue, c.branch_clue,
-            c.custom_clues, c.post_without_clues, c.gender_label, c.guess_count,
+            c.id, c.number, c.body, c.first_letter_clue, c.branch_clue,
+            c.custom_clues, c.post_without_clues, c.score, c.guess_count,
             c.is_featured, c.created_at,
-            u.handle AS author_handle, u.anonymous_confession_mode
+            u.handle AS author_handle, u.gender AS author_gender,
+            u.is_nitw_student AS author_is_nitw, u.anonymous_confession_mode
         FROM confessions c
         JOIN users u ON u.id = c.author_id
         WHERE c.id = $1 AND NOT c.is_hidden
@@ -341,11 +344,9 @@ async fn get_confession(
 struct CreateConfessionRequest {
     body: String,
     #[serde(default)]
-    hostel_clue: String,
+    first_letter_clue: Option<String>,
     #[serde(default)]
-    first_letter_clue: String,
-    #[serde(default)]
-    branch_clue: String,
+    branch_clue: Option<String>,
     #[serde(default)]
     custom_clues: Option<Vec<String>>,
     #[serde(default)]
@@ -372,9 +373,8 @@ async fn create_confession(
     }
     validate_no_doxx(body, Some("body"))?;
 
-    let mut hostel_clue = String::new();
-    let mut first_letter_clue = String::new();
-    let mut branch_clue = String::new();
+    let mut first_letter_clue: Option<String> = None;
+    let mut branch_clue: Option<String> = None;
     let mut custom_clues: Option<Vec<String>> = None;
     let mut feed_clues: Vec<String> = Vec::new();
 
@@ -391,47 +391,33 @@ async fn create_confession(
             feed_clues = cleaned.clone();
             custom_clues = Some(cleaned);
         } else {
-            hostel_clue = req.hostel_clue.trim().to_string();
-            branch_clue = req.branch_clue.trim().to_uppercase();
-            first_letter_clue = req
+            let letter = req
                 .first_letter_clue
+                .as_deref()
+                .unwrap_or("")
                 .trim()
                 .chars()
                 .find(|c| c.is_ascii_alphabetic())
-                .map(|c| c.to_ascii_uppercase().to_string())
-                .unwrap_or_default();
+                .map(|c| c.to_ascii_uppercase().to_string());
+            let branch = req
+                .branch_clue
+                .as_deref()
+                .map(|s| s.trim().to_uppercase())
+                .filter(|s| !s.is_empty());
 
-            if !hostel_clue.is_empty() {
-                validate_no_doxx(&hostel_clue, Some("hostel_clue"))?;
-                feed_clues.push(format!("Hostel: {hostel_clue}"));
+            if let Some(ref l) = letter {
+                feed_clues.push(format!("Starts with: {l}"));
             }
-            if !first_letter_clue.is_empty() {
-                feed_clues.push(format!("Starts with: {first_letter_clue}"));
+            if let Some(ref b) = branch {
+                validate_no_doxx(b, Some("branch_clue"))?;
+                feed_clues.push(format!("Branch: {b}"));
             }
-            if !branch_clue.is_empty() {
-                validate_no_doxx(&branch_clue, Some("branch_clue"))?;
-                feed_clues.push(format!("Branch: {branch_clue}"));
-            }
+            first_letter_clue = letter;
+            branch_clue = branch;
         }
     }
 
     let mut tx = state.db.begin().await?;
-
-    let user_meta: (String, bool) = sqlx::query_as(
-        "SELECT gender_label, anonymous_confession_mode FROM users WHERE id = $1",
-    )
-    .bind(auth.user_id)
-    .fetch_one(&mut *tx)
-    .await?;
-
-    let gender_label = if matches!(
-        user_meta.0.as_str(),
-        "Not found" | "Not set" | "Not shared by Google" | "Unavailable"
-    ) {
-        "Anonymous".to_string()
-    } else {
-        user_meta.0
-    };
 
     sqlx::query("UPDATE confessions SET is_featured = FALSE WHERE is_featured = TRUE")
         .execute(&mut *tx)
@@ -440,31 +426,30 @@ async fn create_confession(
     let conf_id: Uuid = sqlx::query_scalar(
         r#"
         INSERT INTO confessions (
-            author_id, body, hostel_clue, first_letter_clue, branch_clue,
-            custom_clues, post_without_clues, gender_label, is_featured
+            author_id, body, first_letter_clue, branch_clue,
+            custom_clues, post_without_clues, is_featured
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE)
+        VALUES ($1, $2, $3, $4, $5, $6, TRUE)
         RETURNING id
         "#,
     )
     .bind(auth.user_id)
     .bind(body)
-    .bind(&hostel_clue)
     .bind(&first_letter_clue)
     .bind(&branch_clue)
     .bind(&custom_clues)
     .bind(req.post_without_clues)
-    .bind(&gender_label)
     .fetch_one(&mut *tx)
     .await?;
 
     let conf_row: ConfessionRow = sqlx::query_as(
         r#"
         SELECT
-            c.id, c.number, c.body, c.hostel_clue, c.first_letter_clue, c.branch_clue,
-            c.custom_clues, c.post_without_clues, c.gender_label, c.guess_count,
+            c.id, c.number, c.body, c.first_letter_clue, c.branch_clue,
+            c.custom_clues, c.post_without_clues, c.score, c.guess_count,
             c.is_featured, c.created_at,
-            u.handle AS author_handle, u.anonymous_confession_mode
+            u.handle AS author_handle, u.gender AS author_gender,
+            u.is_nitw_student AS author_is_nitw, u.anonymous_confession_mode
         FROM confessions c
         JOIN users u ON u.id = c.author_id
         WHERE c.id = $1
@@ -474,41 +459,51 @@ async fn create_confession(
     .fetch_one(&mut *tx)
     .await?;
 
-    let now = conf_row.created_at;
-    let feed_title = format!("Guess Who #{}", conf_row.number);
-    let hot_score = compute_hot_score(0, now);
-
-    let post_id: Uuid = sqlx::query_scalar(
-        r#"
-        INSERT INTO posts (
-            author_id, kind, category, audience, is_anon, title, body,
-            tags, target_confession_id, clues, hot_score, created_at
-        )
-        VALUES (
-            $1, 'guessWho', 'confessions', 'campus', TRUE, $2, $3,
-            ARRAY['#GuessWho', '#Confessions'], $4, $5, $6, $7
-        )
-        RETURNING id
-        "#,
-    )
-    .bind(auth.user_id)
-    .bind(&feed_title)
-    .bind(body)
-    .bind(conf_id)
-    .bind(&feed_clues)
-    .bind(hot_score)
-    .bind(now)
-    .fetch_one(&mut *tx)
-    .await?;
-
     tx.commit().await?;
     state.hot_cache.invalidate_all_content();
 
-    let post_row = fetch_single_post_row(&state.db, auth.user_id, post_id).await?;
-    let mut hydrated = hydrate_feed_posts(&state.db, auth.user_id, vec![post_row]).await?;
-    let feed_post = hydrated
-        .pop()
-        .ok_or_else(|| AppError::Internal("Mirrored confession post missing".to_string()))?;
+    let feed_post = FeedPostDto {
+        id: conf_row.id,
+        kind: "guessWho".to_string(),
+        author_handle: if conf_row.anonymous_confession_mode {
+            "@anonymous".to_string()
+        } else {
+            format_at_handle(conf_row.author_handle.as_deref())
+        },
+        author_badge: if !conf_row.anonymous_confession_mode && conf_row.author_is_nitw {
+            Some("Verified".to_string())
+        } else {
+            None
+        },
+        gender_label: conf_row
+            .author_gender
+            .as_deref()
+            .map(str::trim)
+            .filter(|g| !g.is_empty())
+            .map(str::to_string),
+        time_ago: format_time_ago(conf_row.created_at),
+        title: format!("Guess Who #{}", conf_row.number),
+        body: conf_row.body.clone(),
+        score: conf_row.score,
+        user_vote: "none",
+        comment_count: conf_row.guess_count,
+        is_bookmarked: false,
+        image_url: None,
+        image_urls: Vec::new(),
+        audience: "campus".to_string(),
+        is_anon: conf_row.anonymous_confession_mode,
+        clues: feed_clues,
+        guesses_remaining: conf_row.guess_count,
+        guess_count: conf_row.guess_count,
+        target_confession_id: Some(conf_row.id),
+        audio_media_id: None,
+        audio_url: None,
+        voice_mask: None,
+        audio_duration_label: None,
+        waveform_bars: Vec::new(),
+        tags: vec!["#GuessWho".to_string(), "#Confessions".to_string()],
+        poll: None,
+    };
 
     Ok((
         StatusCode::CREATED,
@@ -754,16 +749,22 @@ fn map_confession_dto(r: ConfessionRow, guesses: Vec<ConfessionGuessDto>) -> Con
     } else {
         format_at_handle(r.author_handle.as_deref())
     };
+    let gender_label = r
+        .author_gender
+        .as_deref()
+        .map(str::trim)
+        .filter(|g| !g.is_empty())
+        .unwrap_or("Anonymous")
+        .to_string();
     ConfessionItemDto {
         id: r.id,
         number: r.number,
         author_handle,
-        gender_label: r.gender_label,
+        gender_label,
         time_ago: format_time_ago(r.created_at),
         body: r.body,
-        hostel_clue: r.hostel_clue,
-        first_letter_clue: r.first_letter_clue,
-        branch_clue: r.branch_clue,
+        first_letter_clue: r.first_letter_clue.unwrap_or_default(),
+        branch_clue: r.branch_clue.unwrap_or_default(),
         custom_clues: r.custom_clues,
         post_without_clues: r.post_without_clues,
         guess_count: r.guess_count,

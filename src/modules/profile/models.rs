@@ -20,20 +20,17 @@ pub struct UserRow {
     pub domain_label: String,
     pub cohort_badge: String,
     pub gender: Option<String>,
-    pub gender_label: String,
     pub granted_scopes: Vec<String>,
     pub handle: Option<String>,
-    pub role: String,
     pub campus_tag: String,
     pub bio: String,
     pub avatar_emoji: String,
-    pub active_deck_id: String,
-    pub lead_prompt_label: String,
-    pub lead_prompt_answer: String,
-    pub vibe_chips: Vec<String>,
-    pub show_deck_in_connect: bool,
-    pub interests: Vec<String>,
-    pub relationship_preference: String,
+    pub active_deck_id: Option<String>,
+    pub lead_prompt_label: Option<String>,
+    pub lead_prompt_answer: Option<String>,
+    pub vibe_chips: Option<Vec<String>>,
+    pub show_deck_in_connect: Option<bool>,
+    pub interests: Option<Vec<String>>,
     pub visibility_mode: String,
     pub mutual_reveal_enabled: bool,
     pub anonymous_confession_mode: bool,
@@ -45,18 +42,17 @@ pub struct UserRow {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DeckDto {
-    pub active_deck_id: String,
-    pub lead_prompt_label: String,
-    pub lead_prompt_answer: String,
-    pub vibe_chips: Vec<String>,
-    pub show_deck_in_connect: bool,
+    pub active_deck_id: Option<String>,
+    pub lead_prompt_label: Option<String>,
+    pub lead_prompt_answer: Option<String>,
+    pub vibe_chips: Option<Vec<String>>,
+    pub show_deck_in_connect: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AboutMeDto {
     pub gender: Option<String>,
     pub interests: Vec<String>,
-    pub relationship_preference: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -92,9 +88,18 @@ pub struct UserProfileResponse {
 }
 
 impl UserRow {
+    pub fn display_gender(&self) -> String {
+        self.gender
+            .as_deref()
+            .map(str::trim)
+            .filter(|g| !g.is_empty())
+            .unwrap_or("Not found")
+            .to_string()
+    }
+
     pub fn to_verified_profile(&self) -> VerifiedCampusProfilePayload {
         VerifiedCampusProfilePayload {
-            gender_label: self.gender_label.clone(),
+            gender_label: self.display_gender(),
             domain_label: self.domain_label.clone(),
             cohort_badge: self.cohort_badge.clone(),
             mode: AuthPortalMode::Student,
@@ -131,8 +136,7 @@ impl UserRow {
             },
             about_me: AboutMeDto {
                 gender: self.gender.clone(),
-                interests: self.interests.clone(),
-                relationship_preference: self.relationship_preference.clone(),
+                interests: self.interests.clone().unwrap_or_default(),
             },
             privacy: PrivacyDto {
                 visibility_mode: self.visibility_mode.clone(),
@@ -152,10 +156,10 @@ pub async fn fetch_user_profile(db: &PgPool, user_id: Uuid) -> AppResult<UserPro
     let user: UserRow = sqlx::query_as(
         r#"
         SELECT id, email, real_name, roll_no, mode, is_nitw_student, domain_label, cohort_badge,
-               gender, gender_label, granted_scopes, handle, role,
+               gender, granted_scopes, handle,
                campus_tag, bio, avatar_emoji, active_deck_id, lead_prompt_label,
                lead_prompt_answer, vibe_chips, show_deck_in_connect, interests,
-               relationship_preference, visibility_mode, mutual_reveal_enabled,
+               visibility_mode, mutual_reveal_enabled,
                anonymous_confession_mode, notif_matches, notif_messages,
                notif_confessions, created_at
         FROM users WHERE id = $1

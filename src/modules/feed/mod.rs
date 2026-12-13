@@ -6,7 +6,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{FromRow, PgPool};
@@ -16,10 +16,10 @@ use crate::{
     error::{AppError, AppResult},
     middleware::{anti_doxx::validate_no_doxx, auth::AuthUser},
     modules::notifications::enqueue_admin_alert,
-    pagination::{clamp_limit, Cursor, PaginatedResponse, RankedCursor},
+    pagination::{clamp_limit, Cursor, PaginatedResponse},
     realtime::events::ServerEvent,
     state::AppState,
-    utils::{compute_hot_score, format_at_handle, format_duration_label, format_expires_in, format_time_ago},
+    utils::{format_at_handle, format_duration_label, format_time_ago},
 };
 
 pub fn router() -> Router<AppState> {
@@ -55,7 +55,6 @@ pub struct PollSummaryDto {
     pub id: Uuid,
     pub question: Option<String>,
     pub options: Vec<PollOptionDto>,
-    pub expires_at: Option<String>,
     pub user_voted_option_id: Option<Uuid>,
 }
 
@@ -75,7 +74,6 @@ pub struct FeedPostDto {
     pub is_bookmarked: bool,
     pub image_url: Option<String>,
     pub image_urls: Vec<String>,
-    pub location_label: Option<String>,
     pub audience: String,
     pub is_anon: bool,
     pub clues: Vec<String>,
@@ -87,9 +85,7 @@ pub struct FeedPostDto {
     pub voice_mask: Option<String>,
     pub audio_duration_label: Option<String>,
     pub waveform_bars: Vec<f64>,
-    pub expires_in_label: Option<String>,
     pub tags: Vec<String>,
-    pub category: String,
     pub poll: Option<PollSummaryDto>,
 }
 
@@ -97,12 +93,10 @@ pub struct FeedPostDto {
 pub struct FeedPostRow {
     pub id: Uuid,
     pub kind: String,
-    pub category: String,
     pub audience: String,
     pub is_anon: bool,
     pub title: String,
     pub body: String,
-    pub location_label: Option<String>,
     pub tags: Vec<String>,
     pub image_urls: Vec<String>,
     pub audio_media_id: Option<String>,
@@ -114,15 +108,12 @@ pub struct FeedPostRow {
     pub clues: Vec<String>,
     pub poll_id: Option<Uuid>,
     pub poll_question: Option<String>,
-    pub poll_expires_at: Option<DateTime<Utc>>,
-    pub expires_at: Option<DateTime<Utc>>,
     pub score: i32,
     pub comment_count: i32,
-    pub hot_score: f64,
     pub created_at: DateTime<Utc>,
     pub author_handle: Option<String>,
     pub author_is_nitw: bool,
-    pub author_gender_label: String,
+    pub author_gender: Option<String>,
     pub user_vote_dir: i16,
     pub is_bookmarked: bool,
     pub guess_count: Option<i32>,
@@ -170,14 +161,12 @@ fn map_feed_post_row(
     } else {
         None
     };
-    let gender_label = if matches!(
-        r.author_gender_label.as_str(),
-        "Not found" | "Not set" | "Not shared by Google" | "Unavailable"
-    ) {
-        None
-    } else {
-        Some(r.author_gender_label.clone())
-    };
+    let gender_label = r
+        .author_gender
+        .as_deref()
+        .map(str::trim)
+        .filter(|g| !g.is_empty())
+        .map(str::to_string);
     let user_vote = match user_vote_dir {
         1 => "up",
         -1 => "down",
@@ -188,7 +177,6 @@ fn map_feed_post_row(
         id: pid,
         question: r.poll_question.clone(),
         options: poll_options.unwrap_or_default(),
-        expires_at: r.poll_expires_at.map(|d| d.to_rfc3339()),
         user_voted_option_id,
     });
     let guesses = r.guess_count.unwrap_or(0);
@@ -208,7 +196,6 @@ fn map_feed_post_row(
         is_bookmarked,
         image_url,
         image_urls: r.image_urls.clone(),
-        location_label: r.location_label.clone(),
         audience: r.audience.clone(),
         is_anon: r.is_anon,
         clues: r.clues.clone(),
@@ -220,9 +207,7 @@ fn map_feed_post_row(
         voice_mask: r.voice_mask.clone(),
         audio_duration_label: r.audio_duration_label.clone(),
         waveform_bars: r.waveform_bars.clone(),
-        expires_in_label: format_expires_in(r.expires_at),
         tags: r.tags.clone(),
-        category: r.category.clone(),
         poll,
     }
 }
@@ -312,14 +297,14 @@ async fn fetch_poll_options_map(
 
 #[derive(Debug, Deserialize)]
 struct FeedQuery {
-    #[serde(default = "default_hot")]
+    #[serde(default = "default_all")]
     filter: String,
     cursor: Option<String>,
     limit: Option<i64>,
 }
 
-fn default_hot() -> String {
-    "hot".to_string()
+fn default_all() -> String {
+    "all".to_string()
 }
 
 #[derive(Debug, Serialize)]
@@ -340,128 +325,90 @@ struct UserOverlayRow {
 
 fn normalize_filter_key(raw: &str) -> &'static str {
     match raw {
-        "hot" => "hot",
-        "top" => "top",
         "confessions" => "confessions",
         "movies" => "movies",
         "whisper" => "whisper",
-        _ => "fresh",
+        _ => "all",
     }
 }
 
-fn encode_feed_cursor(filter_key: &str, last: &FeedPostRow) -> String {
-    match filter_key {
-        "hot" => RankedCursor {
-            rank: last.hot_score,
-            created_at: last.created_at,
-            id: last.id,
-        }
-        .encode(),
-        "top" => RankedCursor {
-            rank: last.score as f64,
-            created_at: last.created_at,
-            id: last.id,
-        }
-        .encode(),
-        _ => Cursor {
-            created_at: last.created_at,
-            id: last.id,
-        }
-        .encode(),
+fn encode_feed_cursor(last: &FeedPostRow) -> String {
+    Cursor {
+        created_at: last.created_at,
+        id: last.id,
     }
+    .encode()
 }
 
 async fn fetch_cached_feed_page(db: &PgPool, filter_key: &str) -> AppResult<CachedFeedPage> {
-    let rows: Vec<FeedPostRow> = match filter_key {
-        "hot" => {
-            sqlx::query_as(
-                r#"
-                SELECT
-                    p.id, p.kind, p.category, p.audience, p.is_anon, p.title, p.body,
-                    p.location_label, p.tags, p.image_urls, p.audio_media_id, p.audio_url,
-                    p.voice_mask, p.audio_duration_label, p.waveform_bars, p.target_confession_id,
-                    p.clues, p.poll_id, p.poll_question, p.poll_expires_at, p.expires_at,
-                    p.score, p.comment_count, p.hot_score, p.created_at,
-                    u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
-                    u.gender_label AS author_gender_label,
-                    0::smallint AS user_vote_dir,
-                    FALSE AS is_bookmarked,
-                    cf.guess_count AS guess_count
-                FROM posts p
-                JOIN users u ON u.id = p.author_id
-                LEFT JOIN confessions cf ON cf.id = p.target_confession_id
-                WHERE NOT p.is_hidden
-                  AND (p.expires_at IS NULL OR p.expires_at > NOW())
-                ORDER BY p.hot_score DESC, p.created_at DESC, p.id DESC
-                LIMIT $1
-                "#,
-            )
-            .bind(FEED_CACHE_FETCH_LIMIT)
-            .fetch_all(db)
-            .await?
-        }
-        "top" => {
-            sqlx::query_as(
-                r#"
-                SELECT
-                    p.id, p.kind, p.category, p.audience, p.is_anon, p.title, p.body,
-                    p.location_label, p.tags, p.image_urls, p.audio_media_id, p.audio_url,
-                    p.voice_mask, p.audio_duration_label, p.waveform_bars, p.target_confession_id,
-                    p.clues, p.poll_id, p.poll_question, p.poll_expires_at, p.expires_at,
-                    p.score, p.comment_count, p.hot_score, p.created_at,
-                    u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
-                    u.gender_label AS author_gender_label,
-                    0::smallint AS user_vote_dir,
-                    FALSE AS is_bookmarked,
-                    cf.guess_count AS guess_count
-                FROM posts p
-                JOIN users u ON u.id = p.author_id
-                LEFT JOIN confessions cf ON cf.id = p.target_confession_id
-                WHERE NOT p.is_hidden
-                  AND (p.expires_at IS NULL OR p.expires_at > NOW())
-                ORDER BY p.score DESC, p.created_at DESC, p.id DESC
-                LIMIT $1
-                "#,
-            )
-            .bind(FEED_CACHE_FETCH_LIMIT)
-            .fetch_all(db)
-            .await?
-        }
-        other => {
-            sqlx::query_as(
-                r#"
-                SELECT
-                    p.id, p.kind, p.category, p.audience, p.is_anon, p.title, p.body,
-                    p.location_label, p.tags, p.image_urls, p.audio_media_id, p.audio_url,
-                    p.voice_mask, p.audio_duration_label, p.waveform_bars, p.target_confession_id,
-                    p.clues, p.poll_id, p.poll_question, p.poll_expires_at, p.expires_at,
-                    p.score, p.comment_count, p.hot_score, p.created_at,
-                    u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
-                    u.gender_label AS author_gender_label,
-                    0::smallint AS user_vote_dir,
-                    FALSE AS is_bookmarked,
-                    cf.guess_count AS guess_count
-                FROM posts p
-                JOIN users u ON u.id = p.author_id
-                LEFT JOIN confessions cf ON cf.id = p.target_confession_id
-                WHERE NOT p.is_hidden
-                  AND (p.expires_at IS NULL OR p.expires_at > NOW())
-                  AND (
-                      $1 = 'fresh'
-                      OR ($1 = 'confessions' AND (p.kind = 'guessWho' OR p.category = 'confessions'))
-                      OR ($1 = 'movies' AND (p.category = 'movies' OR '#Movies' = ANY(p.tags) OR '#Cinema' = ANY(p.tags)))
-                      OR ($1 = 'whisper' AND (p.kind IN ('whisperAudio', 'autoPurge') OR p.category = 'whisper'))
-                  )
-                ORDER BY p.created_at DESC, p.id DESC
-                LIMIT $2
-                "#,
-            )
-            .bind(other)
-            .bind(FEED_CACHE_FETCH_LIMIT)
-            .fetch_all(db)
-            .await?
-        }
-    };
+    let rows: Vec<FeedPostRow> = sqlx::query_as(
+        r#"
+        SELECT * FROM (
+            SELECT
+                p.id, p.kind, p.audience, p.is_anon, p.title, p.body,
+                p.tags, p.image_urls, p.audio_media_id, p.audio_url,
+                p.voice_mask, p.audio_duration_label, p.waveform_bars,
+                NULL::uuid AS target_confession_id,
+                '{}'::text[] AS clues,
+                p.poll_id, p.poll_question,
+                p.score, p.comment_count, p.created_at,
+                u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
+                u.gender AS author_gender,
+                0::smallint AS user_vote_dir,
+                FALSE AS is_bookmarked,
+                NULL::int AS guess_count
+            FROM posts p
+            JOIN users u ON u.id = p.author_id
+            WHERE NOT p.is_hidden
+              AND (
+                  $1 = 'all'
+                  OR ($1 = 'movies' AND (p.kind = 'movies' OR '#Movies' = ANY(p.tags) OR '#Cinema' = ANY(p.tags)))
+                  OR ($1 = 'whisper' AND p.kind = 'whisperAudio')
+              )
+
+            UNION ALL
+
+            SELECT
+                c.id, 'guessWho'::text AS kind, 'campus'::text AS audience,
+                u.anonymous_confession_mode AS is_anon,
+                'Guess Who #' || c.number::text AS title, c.body,
+                ARRAY['#GuessWho', '#Confessions']::text[] AS tags,
+                '{}'::text[] AS image_urls,
+                NULL::text AS audio_media_id, NULL::text AS audio_url,
+                NULL::text AS voice_mask, NULL::text AS audio_duration_label,
+                '{}'::double precision[] AS waveform_bars,
+                c.id AS target_confession_id,
+                CASE
+                    WHEN c.post_without_clues THEN '{}'::text[]
+                    WHEN c.custom_clues IS NOT NULL AND COALESCE(array_length(c.custom_clues, 1), 0) > 0 THEN c.custom_clues
+                    ELSE (
+                        CASE WHEN NULLIF(TRIM(COALESCE(c.first_letter_clue, '')), '') IS NOT NULL
+                             THEN ARRAY['Starts with: ' || TRIM(c.first_letter_clue)] ELSE '{}'::text[] END
+                        ||
+                        CASE WHEN NULLIF(TRIM(COALESCE(c.branch_clue, '')), '') IS NOT NULL
+                             THEN ARRAY['Branch: ' || TRIM(c.branch_clue)] ELSE '{}'::text[] END
+                    )
+                END AS clues,
+                NULL::uuid AS poll_id, NULL::text AS poll_question,
+                c.score, c.guess_count AS comment_count, c.created_at,
+                u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
+                u.gender AS author_gender,
+                0::smallint AS user_vote_dir,
+                FALSE AS is_bookmarked,
+                c.guess_count AS guess_count
+            FROM confessions c
+            JOIN users u ON u.id = c.author_id
+            WHERE NOT c.is_hidden
+              AND $1 IN ('all', 'confessions')
+        ) feed
+        ORDER BY feed.created_at DESC, feed.id DESC
+        LIMIT $2
+        "#,
+    )
+    .bind(filter_key)
+    .bind(FEED_CACHE_FETCH_LIMIT)
+    .fetch_all(db)
+    .await?;
 
     let poll_post_ids: Vec<Uuid> = rows
         .iter()
@@ -517,18 +464,10 @@ async fn fetch_user_feed_overlays(
 async fn build_cached_feed_response(
     db: &PgPool,
     user_id: Uuid,
-    filter_key: &str,
     limit: i64,
     cached: &CachedFeedPage,
 ) -> AppResult<Option<FeedListResponse>> {
-    let now = Utc::now();
-    let active_rows: Vec<&FeedPostRow> = cached
-        .rows
-        .iter()
-        .filter(|r| r.expires_at.map_or(true, |exp| exp > now))
-        .collect();
-
-    if active_rows.is_empty() {
+    if cached.rows.is_empty() {
         return Ok(Some(FeedListResponse {
             trending_headline: cached.trending_headline.clone(),
             items: Vec::new(),
@@ -536,11 +475,12 @@ async fn build_cached_feed_response(
         }));
     }
 
-    let post_ids: Vec<Uuid> = active_rows.iter().map(|r| r.id).collect();
+    let post_ids: Vec<Uuid> = cached.rows.iter().map(|r| r.id).collect();
     let overlays = fetch_user_feed_overlays(db, user_id, &post_ids).await?;
 
-    let mut visible: Vec<&FeedPostRow> = active_rows
-        .into_iter()
+    let mut visible: Vec<&FeedPostRow> = cached
+        .rows
+        .iter()
         .filter(|r| !overlays.get(&r.id).is_some_and(|o| o.is_hidden))
         .take(limit as usize + 1)
         .collect();
@@ -555,7 +495,7 @@ async fn build_cached_feed_response(
     }
 
     let next_cursor = if has_more {
-        visible.last().map(|last| encode_feed_cursor(filter_key, last))
+        visible.last().map(|last| encode_feed_cursor(last))
     } else {
         None
     };
@@ -596,158 +536,101 @@ async fn get_feed(
             .get_or_load(|| fetch_cached_feed_page(&state.db, filter_key))
             .await?;
         if let Some(resp) =
-            build_cached_feed_response(&state.db, auth.user_id, filter_key, limit, &cached).await?
+            build_cached_feed_response(&state.db, auth.user_id, limit, &cached).await?
         {
             return Ok(Json(resp));
         }
     }
 
     let fetch_limit = limit + 1;
-
-    let rows: Vec<FeedPostRow> = match q.filter.as_str() {
-        "hot" => {
-            let cur = q.cursor.as_deref().map(RankedCursor::decode).transpose()?;
-            let (has_cur, c_rank, c_ts, c_id) = match cur {
-                Some(c) => (true, c.rank, c.created_at, c.id),
-                None => (false, 0.0, Utc::now(), Uuid::nil()),
-            };
-            sqlx::query_as(
-                r#"
-                SELECT
-                    p.id, p.kind, p.category, p.audience, p.is_anon, p.title, p.body,
-                    p.location_label, p.tags, p.image_urls, p.audio_media_id, p.audio_url,
-                    p.voice_mask, p.audio_duration_label, p.waveform_bars, p.target_confession_id,
-                    p.clues, p.poll_id, p.poll_question, p.poll_expires_at, p.expires_at,
-                    p.score, p.comment_count, p.hot_score, p.created_at,
-                    u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
-                    u.gender_label AS author_gender_label,
-                    COALESCE(pv.direction, 0)::smallint AS user_vote_dir,
-                    COALESCE(pus.is_bookmarked, FALSE) AS is_bookmarked,
-                    cf.guess_count AS guess_count
-                FROM posts p
-                JOIN users u ON u.id = p.author_id
-                LEFT JOIN post_votes pv ON pv.post_id = p.id AND pv.user_id = $1
-                LEFT JOIN post_user_states pus ON pus.post_id = p.id AND pus.user_id = $1
-                LEFT JOIN confessions cf ON cf.id = p.target_confession_id
-                WHERE NOT p.is_hidden
-                  AND (p.expires_at IS NULL OR p.expires_at > NOW())
-                  AND COALESCE(pus.is_hidden, FALSE) = FALSE
-                  AND (
-                      NOT $2
-                      OR (p.hot_score, p.created_at, p.id) < ($3, $4, $5)
-                  )
-                ORDER BY p.hot_score DESC, p.created_at DESC, p.id DESC
-                LIMIT $6
-                "#,
-            )
-            .bind(auth.user_id)
-            .bind(has_cur)
-            .bind(c_rank)
-            .bind(c_ts)
-            .bind(c_id)
-            .bind(fetch_limit)
-            .fetch_all(&state.db)
-            .await?
-        }
-        "top" => {
-            let cur = q.cursor.as_deref().map(RankedCursor::decode).transpose()?;
-            let (has_cur, c_score, c_ts, c_id) = match cur {
-                Some(c) => (true, c.rank as i32, c.created_at, c.id),
-                None => (false, 0_i32, Utc::now(), Uuid::nil()),
-            };
-            sqlx::query_as(
-                r#"
-                SELECT
-                    p.id, p.kind, p.category, p.audience, p.is_anon, p.title, p.body,
-                    p.location_label, p.tags, p.image_urls, p.audio_media_id, p.audio_url,
-                    p.voice_mask, p.audio_duration_label, p.waveform_bars, p.target_confession_id,
-                    p.clues, p.poll_id, p.poll_question, p.poll_expires_at, p.expires_at,
-                    p.score, p.comment_count, p.hot_score, p.created_at,
-                    u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
-                    u.gender_label AS author_gender_label,
-                    COALESCE(pv.direction, 0)::smallint AS user_vote_dir,
-                    COALESCE(pus.is_bookmarked, FALSE) AS is_bookmarked,
-                    cf.guess_count AS guess_count
-                FROM posts p
-                JOIN users u ON u.id = p.author_id
-                LEFT JOIN post_votes pv ON pv.post_id = p.id AND pv.user_id = $1
-                LEFT JOIN post_user_states pus ON pus.post_id = p.id AND pus.user_id = $1
-                LEFT JOIN confessions cf ON cf.id = p.target_confession_id
-                WHERE NOT p.is_hidden
-                  AND (p.expires_at IS NULL OR p.expires_at > NOW())
-                  AND COALESCE(pus.is_hidden, FALSE) = FALSE
-                  AND (
-                      NOT $2
-                      OR (p.score, p.created_at, p.id) < ($3, $4, $5)
-                  )
-                ORDER BY p.score DESC, p.created_at DESC, p.id DESC
-                LIMIT $6
-                "#,
-            )
-            .bind(auth.user_id)
-            .bind(has_cur)
-            .bind(c_score)
-            .bind(c_ts)
-            .bind(c_id)
-            .bind(fetch_limit)
-            .fetch_all(&state.db)
-            .await?
-        }
-        other => {
-            let cur = q.cursor.as_deref().map(Cursor::decode).transpose()?;
-            let (has_cur, c_ts, c_id) = match cur {
-                Some(c) => (true, c.created_at, c.id),
-                None => (false, Utc::now(), Uuid::nil()),
-            };
-            let filter_mode = match other {
-                "confessions" | "movies" | "whisper" => other,
-                _ => "fresh",
-            };
-            sqlx::query_as(
-                r#"
-                SELECT
-                    p.id, p.kind, p.category, p.audience, p.is_anon, p.title, p.body,
-                    p.location_label, p.tags, p.image_urls, p.audio_media_id, p.audio_url,
-                    p.voice_mask, p.audio_duration_label, p.waveform_bars, p.target_confession_id,
-                    p.clues, p.poll_id, p.poll_question, p.poll_expires_at, p.expires_at,
-                    p.score, p.comment_count, p.hot_score, p.created_at,
-                    u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
-                    u.gender_label AS author_gender_label,
-                    COALESCE(pv.direction, 0)::smallint AS user_vote_dir,
-                    COALESCE(pus.is_bookmarked, FALSE) AS is_bookmarked,
-                    cf.guess_count AS guess_count
-                FROM posts p
-                JOIN users u ON u.id = p.author_id
-                LEFT JOIN post_votes pv ON pv.post_id = p.id AND pv.user_id = $1
-                LEFT JOIN post_user_states pus ON pus.post_id = p.id AND pus.user_id = $1
-                LEFT JOIN confessions cf ON cf.id = p.target_confession_id
-                WHERE NOT p.is_hidden
-                  AND (p.expires_at IS NULL OR p.expires_at > NOW())
-                  AND COALESCE(pus.is_hidden, FALSE) = FALSE
-                  AND (
-                      $2 = 'fresh'
-                      OR ($2 = 'confessions' AND (p.kind = 'guessWho' OR p.category = 'confessions'))
-                      OR ($2 = 'movies' AND (p.category = 'movies' OR '#Movies' = ANY(p.tags) OR '#Cinema' = ANY(p.tags)))
-                      OR ($2 = 'whisper' AND (p.kind IN ('whisperAudio', 'autoPurge') OR p.category = 'whisper'))
-                  )
-                  AND (
-                      NOT $3
-                      OR (p.created_at, p.id) < ($4, $5)
-                  )
-                ORDER BY p.created_at DESC, p.id DESC
-                LIMIT $6
-                "#,
-            )
-            .bind(auth.user_id)
-            .bind(filter_mode)
-            .bind(has_cur)
-            .bind(c_ts)
-            .bind(c_id)
-            .bind(fetch_limit)
-            .fetch_all(&state.db)
-            .await?
-        }
+    let cur = q.cursor.as_deref().map(Cursor::decode).transpose()?;
+    let (has_cur, c_ts, c_id) = match cur {
+        Some(c) => (true, c.created_at, c.id),
+        None => (false, Utc::now(), Uuid::nil()),
     };
+
+    let rows: Vec<FeedPostRow> = sqlx::query_as(
+        r#"
+        SELECT
+            feed.id, feed.kind, feed.audience, feed.is_anon, feed.title, feed.body,
+            feed.tags, feed.image_urls, feed.audio_media_id, feed.audio_url,
+            feed.voice_mask, feed.audio_duration_label, feed.waveform_bars,
+            feed.target_confession_id, feed.clues, feed.poll_id, feed.poll_question,
+            feed.score, feed.comment_count, feed.created_at,
+            feed.author_handle, feed.author_is_nitw, feed.author_gender,
+            COALESCE(pv.direction, 0)::smallint AS user_vote_dir,
+            COALESCE(pus.is_bookmarked, FALSE) AS is_bookmarked,
+            feed.guess_count
+        FROM (
+            SELECT
+                p.id, p.kind, p.audience, p.is_anon, p.title, p.body,
+                p.tags, p.image_urls, p.audio_media_id, p.audio_url,
+                p.voice_mask, p.audio_duration_label, p.waveform_bars,
+                NULL::uuid AS target_confession_id,
+                '{}'::text[] AS clues,
+                p.poll_id, p.poll_question,
+                p.score, p.comment_count, p.created_at,
+                u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
+                u.gender AS author_gender,
+                NULL::int AS guess_count
+            FROM posts p
+            JOIN users u ON u.id = p.author_id
+            WHERE NOT p.is_hidden
+              AND (
+                  $2 = 'all'
+                  OR ($2 = 'movies' AND (p.kind = 'movies' OR '#Movies' = ANY(p.tags) OR '#Cinema' = ANY(p.tags)))
+                  OR ($2 = 'whisper' AND p.kind = 'whisperAudio')
+              )
+
+            UNION ALL
+
+            SELECT
+                c.id, 'guessWho'::text AS kind, 'campus'::text AS audience,
+                u.anonymous_confession_mode AS is_anon,
+                'Guess Who #' || c.number::text AS title, c.body,
+                ARRAY['#GuessWho', '#Confessions']::text[] AS tags,
+                '{}'::text[] AS image_urls,
+                NULL::text AS audio_media_id, NULL::text AS audio_url,
+                NULL::text AS voice_mask, NULL::text AS audio_duration_label,
+                '{}'::double precision[] AS waveform_bars,
+                c.id AS target_confession_id,
+                CASE
+                    WHEN c.post_without_clues THEN '{}'::text[]
+                    WHEN c.custom_clues IS NOT NULL AND COALESCE(array_length(c.custom_clues, 1), 0) > 0 THEN c.custom_clues
+                    ELSE (
+                        CASE WHEN NULLIF(TRIM(COALESCE(c.first_letter_clue, '')), '') IS NOT NULL
+                             THEN ARRAY['Starts with: ' || TRIM(c.first_letter_clue)] ELSE '{}'::text[] END
+                        ||
+                        CASE WHEN NULLIF(TRIM(COALESCE(c.branch_clue, '')), '') IS NOT NULL
+                             THEN ARRAY['Branch: ' || TRIM(c.branch_clue)] ELSE '{}'::text[] END
+                    )
+                END AS clues,
+                NULL::uuid AS poll_id, NULL::text AS poll_question,
+                c.score, c.guess_count AS comment_count, c.created_at,
+                u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
+                u.gender AS author_gender,
+                c.guess_count AS guess_count
+            FROM confessions c
+            JOIN users u ON u.id = c.author_id
+            WHERE NOT c.is_hidden
+              AND $2 IN ('all', 'confessions')
+        ) feed
+        LEFT JOIN post_votes pv ON pv.post_id = feed.id AND pv.user_id = $1
+        LEFT JOIN post_user_states pus ON pus.post_id = feed.id AND pus.user_id = $1
+        WHERE COALESCE(pus.is_hidden, FALSE) = FALSE
+          AND (NOT $3 OR (feed.created_at, feed.id) < ($4, $5))
+        ORDER BY feed.created_at DESC, feed.id DESC
+        LIMIT $6
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(filter_key)
+    .bind(has_cur)
+    .bind(c_ts)
+    .bind(c_id)
+    .bind(fetch_limit)
+    .fetch_all(&state.db)
+    .await?;
 
     let has_more = rows.len() as i64 > limit;
     let mut trimmed = rows;
@@ -756,7 +639,7 @@ async fn get_feed(
     }
 
     let next_cursor = if has_more {
-        trimmed.last().map(|last| encode_feed_cursor(filter_key, last))
+        trimmed.last().map(encode_feed_cursor)
     } else {
         None
     };
@@ -774,13 +657,7 @@ async fn get_feed(
 #[derive(Debug, Deserialize)]
 struct CreatePollInput {
     options: Vec<String>,
-    #[serde(default = "default_poll_hours")]
-    duration_hours: i64,
     question: Option<String>,
-}
-
-fn default_poll_hours() -> i64 {
-    24
 }
 
 #[derive(Debug, Deserialize)]
@@ -793,7 +670,6 @@ struct CreatePostRequest {
     audience: String,
     #[serde(default)]
     is_anon: bool,
-    location_label: Option<String>,
     #[serde(default)]
     tags: Vec<String>,
     #[serde(default)]
@@ -801,7 +677,6 @@ struct CreatePostRequest {
     audio_media_id: Option<String>,
     voice_mask: Option<String>,
     poll: Option<CreatePollInput>,
-    expires_in_hours: Option<i64>,
 }
 
 fn default_kind() -> String {
@@ -823,14 +698,13 @@ async fn create_post(
         return Err(AppError::validation("Post title or body cannot be empty."));
     }
 
-    if req.is_anon || req.kind == "whisperAudio" || req.kind == "autoPurge" || req.kind == "guessWho"
-    {
+    if req.is_anon || req.kind == "whisperAudio" {
         validate_no_doxx(title, Some("title"))?;
         validate_no_doxx(body, Some("body"))?;
     }
 
-    let kind = match req.kind.as_str() {
-        "standard" | "guessWho" | "whisperAudio" | "autoPurge" => req.kind.as_str(),
+    let requested_kind = match req.kind.as_str() {
+        "standard" | "movies" | "whisperAudio" => req.kind.as_str(),
         _ => return Err(AppError::validation_field("kind", "Invalid post kind.")),
     };
 
@@ -926,34 +800,20 @@ async fn create_post(
         .take(8)
         .collect();
 
-    let category = if kind == "whisperAudio" || kind == "autoPurge" {
-        "whisper"
-    } else if kind == "guessWho" {
-        "confessions"
-    } else if tags
-        .iter()
-        .any(|t| t.eq_ignore_ascii_case("#Movies") || t.eq_ignore_ascii_case("#Cinema"))
+    let kind = if requested_kind == "standard"
+        && tags
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case("#Movies") || t.eq_ignore_ascii_case("#Cinema"))
     {
         "movies"
     } else {
-        "hot"
+        requested_kind
     };
 
     let now = Utc::now();
-    let expires_at = req
-        .expires_in_hours
-        .map(|h| now + Duration::hours(h.clamp(1, 168)))
-        .or_else(|| {
-            if kind == "autoPurge" {
-                Some(now + Duration::hours(4))
-            } else {
-                None
-            }
-        });
 
     let mut poll_id: Option<Uuid> = None;
     let mut poll_question: Option<String> = None;
-    let mut poll_expires_at: Option<DateTime<Utc>> = None;
     let mut poll_options_clean: Vec<String> = Vec::new();
 
     if let Some(poll_in) = req.poll {
@@ -967,38 +827,33 @@ async fn create_post(
         if cleaned.len() >= 2 {
             poll_id = Some(Uuid::new_v4());
             poll_question = poll_in.question.map(|q| q.trim().to_string()).filter(|q| !q.is_empty());
-            poll_expires_at = Some(now + Duration::hours(poll_in.duration_hours.clamp(1, 168)));
             poll_options_clean = cleaned;
         }
     }
 
-    let hot_score = compute_hot_score(0, now);
-
     let post_id: Uuid = sqlx::query_scalar(
         r#"
         INSERT INTO posts (
-            author_id, kind, category, audience, is_anon, title, body,
-            location_label, tags, image_urls, audio_media_id, audio_url,
+            author_id, kind, audience, is_anon, title, body,
+            tags, image_urls, audio_media_id, audio_url,
             voice_mask, audio_duration_label, waveform_bars,
-            poll_id, poll_question, poll_expires_at, expires_at, hot_score, created_at
+            poll_id, poll_question, created_at
         )
         VALUES (
-            $1, $2, $3, $4, $5, $6, $7,
-            $8, $9, $10, $11, $12,
-            $13, $14, $15,
-            $16, $17, $18, $19, $20, $21
+            $1, $2, $3, $4, $5, $6,
+            $7, $8, $9, $10,
+            $11, $12, $13,
+            $14, $15, $16
         )
         RETURNING id
         "#,
     )
     .bind(auth.user_id)
     .bind(kind)
-    .bind(category)
     .bind(audience)
     .bind(req.is_anon)
     .bind(title)
     .bind(body)
-    .bind(req.location_label.as_deref().map(str::trim).filter(|s| !s.is_empty()))
     .bind(&tags)
     .bind(&image_urls)
     .bind(&req.audio_media_id)
@@ -1008,9 +863,6 @@ async fn create_post(
     .bind(&waveform_bars)
     .bind(poll_id)
     .bind(&poll_question)
-    .bind(poll_expires_at)
-    .bind(expires_at)
-    .bind(hot_score)
     .bind(now)
     .fetch_one(&mut *tx)
     .await?;
@@ -1047,21 +899,22 @@ pub async fn fetch_single_post_row(
     sqlx::query_as(
         r#"
         SELECT
-            p.id, p.kind, p.category, p.audience, p.is_anon, p.title, p.body,
-            p.location_label, p.tags, p.image_urls, p.audio_media_id, p.audio_url,
-            p.voice_mask, p.audio_duration_label, p.waveform_bars, p.target_confession_id,
-            p.clues, p.poll_id, p.poll_question, p.poll_expires_at, p.expires_at,
-            p.score, p.comment_count, p.hot_score, p.created_at,
+            p.id, p.kind, p.audience, p.is_anon, p.title, p.body,
+            p.tags, p.image_urls, p.audio_media_id, p.audio_url,
+            p.voice_mask, p.audio_duration_label, p.waveform_bars,
+            NULL::uuid AS target_confession_id,
+            '{}'::text[] AS clues,
+            p.poll_id, p.poll_question,
+            p.score, p.comment_count, p.created_at,
             u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
-            u.gender_label AS author_gender_label,
+            u.gender AS author_gender,
             COALESCE(pv.direction, 0)::smallint AS user_vote_dir,
             COALESCE(pus.is_bookmarked, FALSE) AS is_bookmarked,
-            cf.guess_count AS guess_count
+            NULL::int AS guess_count
         FROM posts p
         JOIN users u ON u.id = p.author_id
         LEFT JOIN post_votes pv ON pv.post_id = p.id AND pv.user_id = $1
         LEFT JOIN post_user_states pus ON pus.post_id = p.id AND pus.user_id = $1
-        LEFT JOIN confessions cf ON cf.id = p.target_confession_id
         WHERE p.id = $2
         "#,
     )
@@ -1104,13 +957,25 @@ async fn vote_post(
 
     let mut tx = state.db.begin().await?;
 
-    let post_meta: Option<(DateTime<Utc>, i32)> =
-        sqlx::query_as("SELECT created_at, comment_count FROM posts WHERE id = $1 AND NOT is_hidden FOR UPDATE")
-            .bind(post_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-
-    let Some((created_at, comment_count)) = post_meta else {
+    let mut is_confession = false;
+    let comment_count: i32 = if let Some(cnt) = sqlx::query_scalar::<_, i32>(
+        "SELECT comment_count FROM posts WHERE id = $1 AND NOT is_hidden FOR UPDATE",
+    )
+    .bind(post_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    {
+        cnt
+    } else if let Some(cnt) = sqlx::query_scalar::<_, i32>(
+        "SELECT guess_count FROM confessions WHERE id = $1 AND NOT is_hidden FOR UPDATE",
+    )
+    .bind(post_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    {
+        is_confession = true;
+        cnt
+    } else {
         return Err(AppError::NotFound("Post not found.".to_string()));
     };
 
@@ -1142,14 +1007,19 @@ async fn vote_post(
     .fetch_one(&mut *tx)
     .await?;
 
-    let hot_score = compute_hot_score(score, created_at);
-
-    sqlx::query("UPDATE posts SET score = $2, hot_score = $3 WHERE id = $1")
-        .bind(post_id)
-        .bind(score)
-        .bind(hot_score)
-        .execute(&mut *tx)
-        .await?;
+    if is_confession {
+        sqlx::query("UPDATE confessions SET score = $2 WHERE id = $1")
+            .bind(post_id)
+            .bind(score)
+            .execute(&mut *tx)
+            .await?;
+    } else {
+        sqlx::query("UPDATE posts SET score = $2 WHERE id = $1")
+            .bind(post_id)
+            .bind(score)
+            .execute(&mut *tx)
+            .await?;
+    }
 
     tx.commit().await?;
     state.hot_cache.invalidate_feeds();
@@ -1239,22 +1109,16 @@ async fn vote_poll(
 ) -> AppResult<Json<PollVoteResponse>> {
     let mut tx = state.db.begin().await?;
 
-    let post_poll: Option<(Option<Uuid>, Option<String>, Option<DateTime<Utc>>)> = sqlx::query_as(
-        "SELECT poll_id, poll_question, poll_expires_at FROM posts WHERE id = $1 AND NOT is_hidden",
+    let post_poll: Option<(Option<Uuid>, Option<String>)> = sqlx::query_as(
+        "SELECT poll_id, poll_question FROM posts WHERE id = $1 AND NOT is_hidden",
     )
     .bind(post_id)
     .fetch_optional(&mut *tx)
     .await?;
 
-    let Some((Some(poll_id), poll_question, poll_expires_at)) = post_poll else {
+    let Some((Some(poll_id), poll_question)) = post_poll else {
         return Err(AppError::NotFound("Poll not found for this post.".to_string()));
     };
-
-    if let Some(exp) = poll_expires_at {
-        if Utc::now() > exp {
-            return Err(AppError::validation("This poll has already ended."));
-        }
-    }
 
     let valid_opt: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM poll_options WHERE id = $1 AND post_id = $2)",
@@ -1319,7 +1183,6 @@ async fn vote_poll(
                     votes: o.votes_count,
                 })
                 .collect(),
-            expires_at: poll_expires_at.map(|d| d.to_rfc3339()),
             user_voted_option_id: Some(req.option_id),
         },
     }))
@@ -1353,15 +1216,24 @@ async fn report_post(
         }
     };
 
-    let post_exists: Option<String> =
-        sqlx::query_scalar("SELECT title FROM posts WHERE id = $1")
+    let (is_confession, post_title): (bool, String) =
+        if let Some(title) = sqlx::query_scalar::<_, String>("SELECT title FROM posts WHERE id = $1")
             .bind(post_id)
             .fetch_optional(&state.db)
-            .await?;
-
-    let Some(post_title) = post_exists else {
-        return Err(AppError::NotFound("Post not found.".to_string()));
-    };
+            .await?
+        {
+            (false, title)
+        } else if let Some(title) = sqlx::query_scalar::<_, String>(
+            "SELECT 'Guess Who #' || number::text FROM confessions WHERE id = $1",
+        )
+        .bind(post_id)
+        .fetch_optional(&state.db)
+        .await?
+        {
+            (true, title)
+        } else {
+            return Err(AppError::NotFound("Post not found.".to_string()));
+        };
 
     sqlx::query(
         r#"
@@ -1387,10 +1259,18 @@ async fn report_post(
 
     let mut auto_hidden = false;
     if distinct_reports >= 3 {
-        sqlx::query("UPDATE posts SET is_hidden = TRUE WHERE id = $1")
-            .bind(post_id)
-            .execute(&state.db)
-            .await?;
+        if is_confession {
+            sqlx::query("UPDATE confessions SET is_hidden = TRUE WHERE id = $1")
+                .bind(post_id)
+                .execute(&state.db)
+                .await?;
+            state.hot_cache.invalidate_confessions();
+        } else {
+            sqlx::query("UPDATE posts SET is_hidden = TRUE WHERE id = $1")
+                .bind(post_id)
+                .execute(&state.db)
+                .await?;
+        }
         auto_hidden = true;
         state.hot_cache.invalidate_feeds();
         state.hot_cache.invalidate_discovery();
@@ -1460,33 +1340,82 @@ async fn search_feed(
     let rows: Vec<FeedPostRow> = sqlx::query_as(
         r#"
         SELECT
-            p.id, p.kind, p.category, p.audience, p.is_anon, p.title, p.body,
-            p.location_label, p.tags, p.image_urls, p.audio_media_id, p.audio_url,
-            p.voice_mask, p.audio_duration_label, p.waveform_bars, p.target_confession_id,
-            p.clues, p.poll_id, p.poll_question, p.poll_expires_at, p.expires_at,
-            p.score, p.comment_count, p.hot_score, p.created_at,
-            u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
-            u.gender_label AS author_gender_label,
+            feed.id, feed.kind, feed.audience, feed.is_anon, feed.title, feed.body,
+            feed.tags, feed.image_urls, feed.audio_media_id, feed.audio_url,
+            feed.voice_mask, feed.audio_duration_label, feed.waveform_bars,
+            feed.target_confession_id, feed.clues, feed.poll_id, feed.poll_question,
+            feed.score, feed.comment_count, feed.created_at,
+            feed.author_handle, feed.author_is_nitw, feed.author_gender,
             COALESCE(pv.direction, 0)::smallint AS user_vote_dir,
             COALESCE(pus.is_bookmarked, FALSE) AS is_bookmarked,
-            cf.guess_count AS guess_count
-        FROM posts p
-        JOIN users u ON u.id = p.author_id
-        LEFT JOIN post_votes pv ON pv.post_id = p.id AND pv.user_id = $1
-        LEFT JOIN post_user_states pus ON pus.post_id = p.id AND pus.user_id = $1
-        LEFT JOIN confessions cf ON cf.id = p.target_confession_id
-        WHERE NOT p.is_hidden
-          AND (p.expires_at IS NULL OR p.expires_at > NOW())
-          AND COALESCE(pus.is_hidden, FALSE) = FALSE
-          AND (
-              p.search_vector @@ websearch_to_tsquery('english', $2)
-              OR p.title ILIKE $3
-              OR p.body ILIKE $3
-              OR array_to_string(p.tags, ' ') ILIKE $3
-              OR (NOT p.is_anon AND COALESCE(u.handle, '') ILIKE $3)
-          )
-          AND (NOT $4 OR (p.created_at, p.id) < ($5, $6))
-        ORDER BY p.created_at DESC, p.id DESC
+            feed.guess_count
+        FROM (
+            SELECT
+                p.id, p.kind, p.audience, p.is_anon, p.title, p.body,
+                p.tags, p.image_urls, p.audio_media_id, p.audio_url,
+                p.voice_mask, p.audio_duration_label, p.waveform_bars,
+                NULL::uuid AS target_confession_id,
+                '{}'::text[] AS clues,
+                p.poll_id, p.poll_question,
+                p.score, p.comment_count, p.created_at,
+                u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
+                u.gender AS author_gender,
+                NULL::int AS guess_count
+            FROM posts p
+            JOIN users u ON u.id = p.author_id
+            WHERE NOT p.is_hidden
+              AND (
+                  p.search_vector @@ websearch_to_tsquery('english', $2)
+                  OR p.title ILIKE $3
+                  OR p.body ILIKE $3
+                  OR array_to_string(p.tags, ' ') ILIKE $3
+                  OR (NOT p.is_anon AND COALESCE(u.handle, '') ILIKE $3)
+              )
+
+            UNION ALL
+
+            SELECT
+                c.id, 'guessWho'::text AS kind, 'campus'::text AS audience,
+                u.anonymous_confession_mode AS is_anon,
+                'Guess Who #' || c.number::text AS title, c.body,
+                ARRAY['#GuessWho', '#Confessions']::text[] AS tags,
+                '{}'::text[] AS image_urls,
+                NULL::text AS audio_media_id, NULL::text AS audio_url,
+                NULL::text AS voice_mask, NULL::text AS audio_duration_label,
+                '{}'::double precision[] AS waveform_bars,
+                c.id AS target_confession_id,
+                CASE
+                    WHEN c.post_without_clues THEN '{}'::text[]
+                    WHEN c.custom_clues IS NOT NULL AND COALESCE(array_length(c.custom_clues, 1), 0) > 0 THEN c.custom_clues
+                    ELSE (
+                        CASE WHEN NULLIF(TRIM(COALESCE(c.first_letter_clue, '')), '') IS NOT NULL
+                             THEN ARRAY['Starts with: ' || TRIM(c.first_letter_clue)] ELSE '{}'::text[] END
+                        ||
+                        CASE WHEN NULLIF(TRIM(COALESCE(c.branch_clue, '')), '') IS NOT NULL
+                             THEN ARRAY['Branch: ' || TRIM(c.branch_clue)] ELSE '{}'::text[] END
+                    )
+                END AS clues,
+                NULL::uuid AS poll_id, NULL::text AS poll_question,
+                c.score, c.guess_count AS comment_count, c.created_at,
+                u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
+                u.gender AS author_gender,
+                c.guess_count AS guess_count
+            FROM confessions c
+            JOIN users u ON u.id = c.author_id
+            WHERE NOT c.is_hidden
+              AND (
+                  c.body ILIKE $3
+                  OR ('Guess Who #' || c.number::text) ILIKE $3
+                  OR COALESCE(c.first_letter_clue, '') ILIKE $3
+                  OR COALESCE(c.branch_clue, '') ILIKE $3
+                  OR array_to_string(COALESCE(c.custom_clues, '{}'), ' ') ILIKE $3
+              )
+        ) feed
+        LEFT JOIN post_votes pv ON pv.post_id = feed.id AND pv.user_id = $1
+        LEFT JOIN post_user_states pus ON pus.post_id = feed.id AND pus.user_id = $1
+        WHERE COALESCE(pus.is_hidden, FALSE) = FALSE
+          AND (NOT $4 OR (feed.created_at, feed.id) < ($5, $6))
+        ORDER BY feed.created_at DESC, feed.id DESC
         LIMIT $7
         "#,
     )
@@ -1627,13 +1556,12 @@ async fn load_search_discovery(db: &PgPool) -> AppResult<DiscoveryResponse> {
         ];
     }
 
-    let visual_rows: Vec<(Uuid, String, Option<String>, Vec<String>)> = sqlx::query_as(
+    let visual_rows: Vec<(Uuid, String, Vec<String>)> = sqlx::query_as(
         r#"
-        SELECT id, title, location_label, image_urls
+        SELECT id, title, image_urls
         FROM posts
         WHERE NOT is_hidden
           AND array_length(image_urls, 1) > 0
-          AND (expires_at IS NULL OR expires_at > NOW())
         ORDER BY created_at DESC
         LIMIT 6
         "#,
@@ -1643,10 +1571,10 @@ async fn load_search_discovery(db: &PgPool) -> AppResult<DiscoveryResponse> {
 
     let visual_whispers = visual_rows
         .into_iter()
-        .map(|(id, title, loc, imgs)| VisualWhisperDto {
+        .map(|(id, title, imgs)| VisualWhisperDto {
             id,
             title,
-            subtitle: loc.unwrap_or_else(|| "Campus Snap".to_string()),
+            subtitle: "Campus Snap".to_string(),
             image_url: imgs.into_iter().next(),
             target_thread_id: id,
         })
@@ -1670,11 +1598,11 @@ async fn load_search_discovery(db: &PgPool) -> AppResult<DiscoveryResponse> {
 
     let channels = vec![
         CampusChannelDto {
-            id: "ch_hot",
-            emoji: "🔥",
-            title: "Campus Hot",
-            subtitle: "Top trending threads right now",
-            target_filter: Some("hot"),
+            id: "ch_all",
+            emoji: "🕒",
+            title: "All Campus",
+            subtitle: "Latest timeline posts & confessions",
+            target_filter: Some("all"),
             target_route: None,
         },
         CampusChannelDto {
@@ -1791,10 +1719,14 @@ async fn fetch_recent_terms(db: &PgPool, user_id: Uuid) -> AppResult<Vec<String>
 async fn compute_trending_headline(db: &PgPool) -> AppResult<String> {
     let top_title: Option<String> = sqlx::query_scalar(
         r#"
-        SELECT title FROM posts
-        WHERE NOT is_hidden
-          AND created_at > NOW() - INTERVAL '48 hours'
-        ORDER BY hot_score DESC, score DESC
+        SELECT title FROM (
+            SELECT title, score, created_at FROM posts
+            WHERE NOT is_hidden AND created_at > NOW() - INTERVAL '48 hours'
+            UNION ALL
+            SELECT 'Guess Who #' || number::text AS title, score, created_at FROM confessions
+            WHERE NOT is_hidden AND created_at > NOW() - INTERVAL '48 hours'
+        ) recent
+        ORDER BY score DESC, created_at DESC
         LIMIT 1
         "#,
     )

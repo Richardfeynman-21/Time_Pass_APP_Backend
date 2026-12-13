@@ -84,9 +84,9 @@ impl<T> CacheSlot<T> {
 }
 
 /// Fixed-size in-process hot cache for high-traffic read endpoints.
-/// Memory stays strictly bounded to 6 feed Page-1 slots + 1 discovery payload + 1 confessions Page-1 slot.
+/// Memory stays strictly bounded to 4 feed Page-1 slots + 1 discovery payload + 1 confessions Page-1 slot.
 pub struct HotCache {
-    feeds: [CacheSlot<CachedFeedPage>; 6],
+    feeds: [CacheSlot<CachedFeedPage>; 4],
     pub discovery: CacheSlot<DiscoveryResponse>,
     pub confessions: CacheSlot<CachedConfessionsPage>,
 }
@@ -100,8 +100,6 @@ impl HotCache {
                 CacheSlot::new(feed_ttl),
                 CacheSlot::new(feed_ttl),
                 CacheSlot::new(feed_ttl),
-                CacheSlot::new(feed_ttl),
-                CacheSlot::new(feed_ttl),
             ],
             discovery: CacheSlot::new(Duration::from_secs(45)),
             confessions: CacheSlot::new(Duration::from_secs(15)),
@@ -110,12 +108,10 @@ impl HotCache {
 
     pub fn feed_slot(&self, filter: &str) -> &CacheSlot<CachedFeedPage> {
         let idx = match filter {
-            "hot" => 0,
-            "top" => 1,
-            "confessions" => 2,
-            "movies" => 3,
-            "whisper" => 4,
-            _ => 5, // "fresh"
+            "confessions" => 1,
+            "movies" => 2,
+            "whisper" => 3,
+            _ => 0, // "all"
         };
         &self.feeds[idx]
     }

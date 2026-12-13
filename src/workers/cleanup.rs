@@ -5,26 +5,24 @@ use chrono::Utc;
 use crate::state::AppState;
 
 pub fn spawn_cleanup_worker(state: AppState) {
-    // 60-second tick: expired autoPurge posts + expired in-memory OAuth sessions
+    // 60-second tick: expired in-memory OAuth sessions
     let st_fast = state.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(60));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
-            purge_expired_posts(&st_fast).await;
             purge_expired_oauth_sessions(&st_fast);
         }
     });
 
-    // 5-minute tick: hot_score recomputation + expired expiring conversations
+    // 5-minute tick: expired expiring conversations
     let st_medium = state.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(300));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
-            recompute_hot_scores(&st_medium).await;
             purge_expired_conversations(&st_medium).await;
         }
     });
@@ -41,52 +39,11 @@ pub fn spawn_cleanup_worker(state: AppState) {
     });
 }
 
-async fn purge_expired_posts(state: &AppState) {
-    match sqlx::query(
-        "DELETE FROM posts WHERE expires_at IS NOT NULL AND expires_at <= NOW()",
-    )
-    .execute(&state.db)
-    .await
-    {
-        Ok(res) if res.rows_affected() > 0 => {
-            state.hot_cache.invalidate_feeds();
-            state.hot_cache.invalidate_discovery();
-            tracing::info!(deleted = res.rows_affected(), "Purged expired autoPurge posts");
-        }
-        Err(e) => tracing::warn!(error = %e, "Failed to purge expired posts"),
-        _ => {}
-    }
-}
-
 fn purge_expired_oauth_sessions(state: &AppState) {
     let now = Utc::now();
     state
         .oauth_sessions
         .retain(|_, record| record.expires_at > now);
-}
-
-async fn recompute_hot_scores(state: &AppState) {
-    match sqlx::query(
-        r#"
-        UPDATE posts
-        SET hot_score = (
-            CASE WHEN score > 0 THEN 1.0 WHEN score < 0 THEN -1.0 ELSE 0.0 END
-            * LOG(GREATEST(ABS(score), 1))
-            + (EXTRACT(EPOCH FROM created_at) - 1700000000.0) / 45000.0
-        )
-        WHERE NOT is_hidden
-          AND created_at > NOW() - INTERVAL '7 days'
-        "#,
-    )
-    .execute(&state.db)
-    .await
-    {
-        Ok(res) if res.rows_affected() > 0 => {
-            state.hot_cache.invalidate_feeds();
-        }
-        Err(e) => tracing::warn!(error = %e, "Failed to recompute hot scores"),
-        _ => {}
-    }
 }
 
 async fn purge_expired_conversations(state: &AppState) {

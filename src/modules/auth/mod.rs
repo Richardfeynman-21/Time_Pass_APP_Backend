@@ -448,15 +448,14 @@ async fn complete_google_oauth(
     let roll_no = extract_roll_no_from_email(&email);
     let resolved_gender = lookup_gender_by_roll_no(&state.db, &roll_no).await;
     let gender_val: Option<&str> = resolved_gender;
-    let gender_label_val = resolved_gender.unwrap_or("Not found");
 
     let user: UserRow = sqlx::query_as(
         r#"
         INSERT INTO users (
             google_sub, email, real_name, roll_no, mode, is_nitw_student,
-            domain_label, cohort_badge, gender, gender_label, granted_scopes, campus_tag
+            domain_label, cohort_badge, gender, granted_scopes, campus_tag
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'NITW')
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'NITW')
         ON CONFLICT (email) DO UPDATE SET
             google_sub = COALESCE(EXCLUDED.google_sub, users.google_sub),
             real_name = CASE WHEN EXCLUDED.real_name <> '' THEN EXCLUDED.real_name ELSE users.real_name END,
@@ -466,15 +465,14 @@ async fn complete_google_oauth(
             domain_label = EXCLUDED.domain_label,
             cohort_badge = EXCLUDED.cohort_badge,
             gender = COALESCE(EXCLUDED.gender, users.gender),
-            gender_label = CASE WHEN EXCLUDED.gender IS NOT NULL THEN EXCLUDED.gender_label ELSE users.gender_label END,
             granted_scopes = EXCLUDED.granted_scopes,
             last_active_at = NOW(),
             updated_at = NOW()
         RETURNING id, email, real_name, roll_no, mode, is_nitw_student, domain_label, cohort_badge,
-                  gender, gender_label, granted_scopes, handle, role,
+                  gender, granted_scopes, handle,
                   campus_tag, bio, avatar_emoji, active_deck_id, lead_prompt_label,
                   lead_prompt_answer, vibe_chips, show_deck_in_connect, interests,
-                  relationship_preference, visibility_mode, mutual_reveal_enabled,
+                  visibility_mode, mutual_reveal_enabled,
                   anonymous_confession_mode, notif_matches, notif_messages,
                   notif_confessions, created_at
         "#,
@@ -488,7 +486,6 @@ async fn complete_google_oauth(
     .bind(&domain_label)
     .bind(&cohort_badge)
     .bind(gender_val)
-    .bind(gender_label_val)
     .bind(&granted_scopes)
     .fetch_one(&state.db)
     .await
@@ -513,8 +510,8 @@ async fn complete_google_oauth(
             Some(&format!("gender_verify:{}", user.id)),
             &format!("[Trashly] Gender Verification Needed: {display_name} ({roll_display})"),
             &format!(
-                "A student signed in whose roll number was not found in public.boys/public.girls.\n\nUser ID: {}\nName: {}\nEmail: {}\nRoll No: {}\nGender: null\nGender Label: {}\n\nPlease verify and update their gender via the Admin Portal once available.",
-                user.id, display_name, user.email, roll_display, user.gender_label
+                "A student signed in whose roll number was not found in public.boys/public.girls.\n\nUser ID: {}\nName: {}\nEmail: {}\nRoll No: {}\nGender: null\n\nPlease verify and update their gender via the Admin Portal once available.",
+                user.id, display_name, user.email, roll_display
             ),
             json!({
                 "user_id": user.id,
@@ -522,13 +519,12 @@ async fn complete_google_oauth(
                 "email": user.email,
                 "roll_no": user.roll_no,
                 "gender": Value::Null,
-                "gender_label": user.gender_label,
             }),
         )
         .await;
     }
 
-    let access_token = mint_access_token(&state.config, user.id, &user.role)
+    let access_token = mint_access_token(&state.config, user.id)
         .map_err(|e| e.to_string())?;
     let raw_refresh = generate_refresh_token();
     let refresh_hash = hash_refresh_token(&raw_refresh);
@@ -606,10 +602,10 @@ async fn get_me(auth: AuthUser, State(state): State<AppState>) -> AppResult<Json
     let mut user: UserRow = sqlx::query_as(
         r#"
         SELECT id, email, real_name, roll_no, mode, is_nitw_student, domain_label, cohort_badge,
-               gender, gender_label, granted_scopes, handle, role,
+               gender, granted_scopes, handle,
                campus_tag, bio, avatar_emoji, active_deck_id, lead_prompt_label,
                lead_prompt_answer, vibe_chips, show_deck_in_connect, interests,
-               relationship_preference, visibility_mode, mutual_reveal_enabled,
+               visibility_mode, mutual_reveal_enabled,
                anonymous_confession_mode, notif_matches, notif_messages,
                notif_confessions, created_at
         FROM users WHERE id = $1
@@ -624,14 +620,13 @@ async fn get_me(auth: AuthUser, State(state): State<AppState>) -> AppResult<Json
     {
         if let Some(resolved) = lookup_gender_by_roll_no(&state.db, &user.roll_no).await {
             let _ = sqlx::query(
-                "UPDATE users SET gender = $2, gender_label = $2, updated_at = NOW() WHERE id = $1",
+                "UPDATE users SET gender = $2, updated_at = NOW() WHERE id = $1",
             )
             .bind(user.id)
             .bind(resolved)
             .execute(&state.db)
             .await;
             user.gender = Some(resolved.to_string());
-            user.gender_label = resolved.to_string();
             state.hot_cache.invalidate_feeds();
             state.hot_cache.invalidate_confessions();
         }
@@ -696,13 +691,12 @@ async fn refresh_tokens(
 
     let mut tx = state.db.begin().await?;
 
-    let row: Option<(Uuid, Uuid, Uuid, chrono::DateTime<Utc>, Option<chrono::DateTime<Utc>>, String)> =
+    let row: Option<(Uuid, Uuid, Uuid, chrono::DateTime<Utc>, Option<chrono::DateTime<Utc>>)> =
         sqlx::query_as(
             r#"
-            SELECT rt.id, rt.user_id, rt.family_id, rt.expires_at, rt.revoked_at, u.role
-            FROM refresh_tokens rt
-            JOIN users u ON u.id = rt.user_id
-            WHERE rt.token_hash = $1
+            SELECT id, user_id, family_id, expires_at, revoked_at
+            FROM refresh_tokens
+            WHERE token_hash = $1
             FOR UPDATE
             "#,
         )
@@ -710,7 +704,7 @@ async fn refresh_tokens(
         .fetch_optional(&mut *tx)
         .await?;
 
-    let Some((token_id, user_id, family_id, expires_at, revoked_at, role)) = row else {
+    let Some((token_id, user_id, family_id, expires_at, revoked_at)) = row else {
         return Err(AppError::Unauthorized("Invalid refresh token.".to_string()));
     };
 
@@ -756,7 +750,7 @@ async fn refresh_tokens(
 
     tx.commit().await?;
 
-    let access_token = mint_access_token(&state.config, user_id, &role)?;
+    let access_token = mint_access_token(&state.config, user_id)?;
 
     Ok(Json(TokenPairResponse {
         access_token,

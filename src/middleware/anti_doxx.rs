@@ -112,7 +112,7 @@ mod tests {
             Some("body")
         )
         .is_ok());
-        assert!(validate_no_doxx("1.8K", Some("hostel_clue")).is_ok());
+        assert!(validate_no_doxx("1.8K", Some("custom_clues")).is_ok());
         assert!(validate_no_doxx("CSE '26", Some("branch_clue")).is_ok());
         assert!(validate_no_doxx("@night_owl_0870?", Some("guess_text")).is_ok());
     }

@@ -151,6 +151,13 @@ async fn put_my_deck(
     State(state): State<AppState>,
     Json(req): Json<PutDeckRequest>,
 ) -> AppResult<Json<UserProfileResponse>> {
+    let prompt_label = req.lead_prompt_label.trim();
+    if prompt_label.is_empty() {
+        return Err(AppError::validation_field(
+            "lead_prompt_label",
+            "Please choose or enter a lead prompt.",
+        ));
+    }
     let answer = req.lead_prompt_answer.trim();
     if answer.is_empty() || answer.chars().count() > 110 {
         return Err(AppError::validation_field(
@@ -171,6 +178,11 @@ async fn put_my_deck(
         ));
     }
 
+    let deck_id = match req.active_deck_id.trim() {
+        "" => "custom",
+        other => other,
+    };
+
     sqlx::query(
         r#"
         UPDATE users
@@ -184,8 +196,8 @@ async fn put_my_deck(
         "#,
     )
     .bind(auth.user_id)
-    .bind(req.active_deck_id.trim())
-    .bind(req.lead_prompt_label.trim())
+    .bind(deck_id)
+    .bind(prompt_label)
     .bind(answer)
     .bind(&chips)
     .bind(req.show_deck_in_connect)
@@ -200,7 +212,6 @@ async fn put_my_deck(
 struct PatchAboutRequest {
     gender: Option<String>,
     interests: Vec<String>,
-    relationship_preference: String,
 }
 
 async fn patch_my_about(
@@ -221,20 +232,10 @@ async fn patch_my_about(
         ));
     }
 
-    let pref = match req.relationship_preference.as_str() {
-        "datingAndFriends" | "datingOnly" | "friendsOnly" => req.relationship_preference.as_str(),
-        _ => {
-            return Err(AppError::validation_field(
-                "relationship_preference",
-                "Invalid relationship preference.",
-            ))
-        }
-    };
-
     if let Some(ref g) = req.gender {
         let trimmed = g.trim();
         if !trimmed.is_empty() {
-            sqlx::query("UPDATE users SET gender = $2, gender_label = $2 WHERE id = $1")
+            sqlx::query("UPDATE users SET gender = $2 WHERE id = $1")
                 .bind(auth.user_id)
                 .bind(trimmed)
                 .execute(&state.db)
@@ -248,14 +249,12 @@ async fn patch_my_about(
         r#"
         UPDATE users
         SET interests = $2,
-            relationship_preference = $3,
             updated_at = NOW()
         WHERE id = $1
         "#,
     )
     .bind(auth.user_id)
     .bind(&interests)
-    .bind(pref)
     .execute(&state.db)
     .await?;
 

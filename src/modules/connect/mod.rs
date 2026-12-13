@@ -62,14 +62,13 @@ struct CandidateRow {
     avatar_emoji: String,
     handle: Option<String>,
     gender: Option<String>,
-    gender_label: String,
     is_nitw_student: bool,
-    lead_prompt_label: String,
-    lead_prompt_answer: String,
+    lead_prompt_label: Option<String>,
+    lead_prompt_answer: Option<String>,
     bio: String,
-    vibe_chips: Vec<String>,
-    interests: Vec<String>,
-    active_deck_id: String,
+    vibe_chips: Option<Vec<String>>,
+    interests: Option<Vec<String>>,
+    active_deck_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -124,13 +123,14 @@ async fn fetch_candidate_profiles(
     let rows: Vec<CandidateRow> = sqlx::query_as(
         r#"
         SELECT
-            u.id, u.avatar_emoji, u.handle, u.gender, u.gender_label,
+            u.id, u.avatar_emoji, u.handle, u.gender,
             u.is_nitw_student, u.lead_prompt_label, u.lead_prompt_answer,
             u.bio, u.vibe_chips, u.interests, u.active_deck_id
         FROM users u
         WHERE u.id <> $1
           AND u.handle IS NOT NULL
-          AND u.show_deck_in_connect = TRUE
+          AND COALESCE(u.show_deck_in_connect, FALSE) = TRUE
+          AND COALESCE(TRIM(u.lead_prompt_answer), '') <> ''
           AND u.visibility_mode <> 'matchesOnly'
           AND $2 = TRUE
           AND NOT EXISTS (
@@ -174,21 +174,13 @@ async fn fetch_candidate_profiles(
 }
 
 fn map_candidate_to_profile(c: CandidateRow) -> ConnectProfileDto {
-    let gender_label = if let Some(g) = c
+    let gender_label = c
         .gender
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-    {
-        g.to_string()
-    } else if !matches!(
-        c.gender_label.as_str(),
-        "Not found" | "Not set" | "Not shared by Google" | "Unavailable"
-    ) {
-        c.gender_label.clone()
-    } else {
-        "Student".to_string()
-    };
+        .map(str::to_string)
+        .unwrap_or_else(|| "Student".to_string());
 
     let gender_symbol = match gender_label.to_lowercase().as_str() {
         "female" => "♀",
@@ -202,16 +194,22 @@ fn map_candidate_to_profile(c: CandidateRow) -> ConnectProfileDto {
         "Campus Verified".to_string()
     };
 
+    let active_deck_id = c.active_deck_id.as_deref().unwrap_or("");
+    let lead_prompt_label = c.lead_prompt_label.unwrap_or_default();
+    let lead_prompt_answer = c.lead_prompt_answer.unwrap_or_default();
+    let vibe_chips = c.vibe_chips.unwrap_or_default();
+    let interests = c.interests.unwrap_or_default();
+
     let mut prompts = Vec::new();
-    if !c.lead_prompt_answer.trim().is_empty() {
+    if !lead_prompt_answer.trim().is_empty() {
         prompts.push(ConnectPromptDto {
-            label: if c.lead_prompt_label.trim().is_empty() {
+            label: if lead_prompt_label.trim().is_empty() {
                 "Campus ritual".to_string()
             } else {
-                c.lead_prompt_label
+                lead_prompt_label
             },
-            answer: c.lead_prompt_answer,
-            icon: match c.active_deck_id.as_str() {
+            answer: lead_prompt_answer,
+            icon: match active_deck_id {
                 "coffee-cinema" => "movie",
                 "midnight-coders" => "night",
                 "indie-acoustic" => "music",
@@ -231,29 +229,28 @@ fn map_candidate_to_profile(c: CandidateRow) -> ConnectProfileDto {
     }
 
     let mut audience_tags = vec!["verifiedStudents".to_string()];
-    let combined_lower: Vec<String> = c
-        .vibe_chips
+    let combined_lower: Vec<String> = vibe_chips
         .iter()
-        .chain(c.interests.iter())
+        .chain(interests.iter())
         .map(|s| s.to_lowercase())
         .collect();
 
-    if c.active_deck_id == "midnight-coders"
+    if active_deck_id == "midnight-coders"
         || combined_lower
             .iter()
             .any(|t| t.contains("night") || t.contains("midnight") || t.contains("lo-fi"))
     {
         audience_tags.push("nightOwls".to_string());
     }
-    if c.active_deck_id == "coffee-cinema"
-        || c.active_deck_id == "indie-acoustic"
+    if active_deck_id == "coffee-cinema"
+        || active_deck_id == "indie-acoustic"
         || combined_lower
             .iter()
             .any(|t| t.contains("cinema") || t.contains("movie") || t.contains("music") || t.contains("indie"))
     {
         audience_tags.push("movieAndMusic".to_string());
     }
-    if c.active_deck_id == "trail-runners"
+    if active_deck_id == "trail-runners"
         || combined_lower
             .iter()
             .any(|t| t.contains("stem") || t.contains("cycl") || t.contains("badminton") || t.contains("star") || t.contains("builder"))
@@ -261,8 +258,8 @@ fn map_candidate_to_profile(c: CandidateRow) -> ConnectProfileDto {
         audience_tags.push("stemAndOutdoors".to_string());
     }
 
-    let mut vibe_tags = c.vibe_chips;
-    for interest in c.interests {
+    let mut vibe_tags = vibe_chips;
+    for interest in interests {
         if vibe_tags.len() >= 6 {
             break;
         }

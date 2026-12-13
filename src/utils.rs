@@ -79,21 +79,6 @@ pub fn format_duration_label(seconds: i32) -> String {
     format!("{m}:{s:02}")
 }
 
-/// Computes a Reddit-style hot ranking score using score and epoch seconds.
-pub fn compute_hot_score(score: i32, created_at: DateTime<Utc>) -> f64 {
-    let order = (score.abs().max(1) as f64).log10();
-    let sign = if score > 0 {
-        1.0
-    } else if score < 0 {
-        -1.0
-    } else {
-        0.0
-    };
-    let epoch_start = 1_700_000_000.0_f64;
-    let seconds = created_at.timestamp() as f64 - epoch_start;
-    sign * order + seconds / 45_000.0
-}
-
 /// Extracts the uppercase roll number from a student email (everything after the first 2 characters before `@`).
 /// Example: `ar25ecb0b08@student.nitw.ac.in` -> `25ECB0B08`.
 pub fn extract_roll_no_from_email(email: &str) -> String {

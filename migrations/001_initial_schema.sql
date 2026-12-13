@@ -13,22 +13,18 @@ CREATE TABLE users (
     is_nitw_student BOOLEAN NOT NULL DEFAULT FALSE,
     domain_label TEXT NOT NULL DEFAULT '@student.nitw.ac.in',
     cohort_badge TEXT NOT NULL DEFAULT 'Permanently locked',
-    gender TEXT NOT NULL DEFAULT '',
-    gender_label TEXT NOT NULL DEFAULT 'Not set',
+    gender TEXT DEFAULT NULL,
     granted_scopes TEXT[] NOT NULL DEFAULT '{}',
     handle TEXT,
-    role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin')),
     campus_tag TEXT NOT NULL DEFAULT 'NITW',
     bio TEXT NOT NULL DEFAULT '',
     avatar_emoji TEXT NOT NULL DEFAULT '☕',
-    active_deck_id TEXT NOT NULL DEFAULT 'coffee-cinema',
-    lead_prompt_label TEXT NOT NULL DEFAULT 'Late night campus ritual',
-    lead_prompt_answer TEXT NOT NULL DEFAULT 'Chai at FC after 11 PM or midnight walks near Main Building.',
-    vibe_chips TEXT[] NOT NULL DEFAULT ARRAY['Night Owl', 'Filter Coffee'],
-    show_deck_in_connect BOOLEAN NOT NULL DEFAULT TRUE,
-    interests TEXT[] NOT NULL DEFAULT ARRAY['Cinema', 'Coffee'],
-    relationship_preference TEXT NOT NULL DEFAULT 'datingAndFriends'
-        CHECK (relationship_preference IN ('datingAndFriends', 'datingOnly', 'friendsOnly')),
+    active_deck_id TEXT DEFAULT NULL,
+    lead_prompt_label TEXT DEFAULT NULL,
+    lead_prompt_answer TEXT DEFAULT NULL,
+    vibe_chips TEXT[] DEFAULT NULL,
+    show_deck_in_connect BOOLEAN DEFAULT NULL,
+    interests TEXT[] DEFAULT NULL,
     visibility_mode TEXT NOT NULL DEFAULT 'campusOnly'
         CHECK (visibility_mode IN ('campusOnly', 'matchesOnly')),
     mutual_reveal_enabled BOOLEAN NOT NULL DEFAULT TRUE,
@@ -118,12 +114,11 @@ CREATE TABLE confessions (
     number SERIAL UNIQUE NOT NULL,
     author_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     body TEXT NOT NULL,
-    hostel_clue TEXT NOT NULL DEFAULT '',
-    first_letter_clue TEXT NOT NULL DEFAULT '',
-    branch_clue TEXT NOT NULL DEFAULT '',
+    first_letter_clue TEXT DEFAULT NULL,
+    branch_clue TEXT DEFAULT NULL,
     custom_clues TEXT[],
     post_without_clues BOOLEAN NOT NULL DEFAULT FALSE,
-    gender_label TEXT NOT NULL DEFAULT 'Anonymous',
+    score INT NOT NULL DEFAULT 0,
     guess_count INT NOT NULL DEFAULT 0,
     is_featured BOOLEAN NOT NULL DEFAULT TRUE,
     is_hidden BOOLEAN NOT NULL DEFAULT FALSE,
@@ -131,6 +126,7 @@ CREATE TABLE confessions (
 );
 
 CREATE INDEX idx_confessions_feed ON confessions (is_featured DESC, created_at DESC, id DESC) WHERE NOT is_hidden;
+CREATE INDEX idx_confessions_created_id ON confessions (created_at DESC, id DESC) WHERE NOT is_hidden;
 
 CREATE TABLE confession_aliases (
     confession_id UUID NOT NULL REFERENCES confessions(id) ON DELETE CASCADE,
@@ -156,15 +152,12 @@ CREATE TABLE posts (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     author_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     kind TEXT NOT NULL DEFAULT 'standard'
-        CHECK (kind IN ('standard', 'guessWho', 'whisperAudio', 'autoPurge')),
-    category TEXT NOT NULL DEFAULT 'hot'
-        CHECK (category IN ('hot', 'fresh', 'top', 'confessions', 'movies', 'whisper')),
+        CHECK (kind IN ('standard', 'movies', 'whisperAudio')),
     audience TEXT NOT NULL DEFAULT 'campus'
         CHECK (audience IN ('campus', 'friends', 'hostel_18k')),
     is_anon BOOLEAN NOT NULL DEFAULT FALSE,
     title TEXT NOT NULL,
     body TEXT NOT NULL,
-    location_label TEXT,
     tags TEXT[] NOT NULL DEFAULT '{}',
     image_urls TEXT[] NOT NULL DEFAULT '{}',
     audio_media_id TEXT REFERENCES media_assets(id) ON DELETE SET NULL,
@@ -172,15 +165,10 @@ CREATE TABLE posts (
     voice_mask TEXT,
     audio_duration_label TEXT,
     waveform_bars DOUBLE PRECISION[] NOT NULL DEFAULT '{}',
-    target_confession_id UUID REFERENCES confessions(id) ON DELETE SET NULL,
-    clues TEXT[] NOT NULL DEFAULT '{}',
     poll_id UUID,
     poll_question TEXT,
-    poll_expires_at TIMESTAMPTZ,
-    expires_at TIMESTAMPTZ,
     score INT NOT NULL DEFAULT 0,
     comment_count INT NOT NULL DEFAULT 0,
-    hot_score DOUBLE PRECISION NOT NULL DEFAULT 0.0,
     is_hidden BOOLEAN NOT NULL DEFAULT FALSE,
     search_vector TSVECTOR,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -191,22 +179,18 @@ BEGIN
     NEW.search_vector :=
         setweight(to_tsvector('english', COALESCE(NEW.title, '')), 'A') ||
         setweight(to_tsvector('english', COALESCE(NEW.body, '')), 'B') ||
-        setweight(to_tsvector('english', COALESCE(array_to_string(NEW.tags, ' '), '')), 'A') ||
-        setweight(to_tsvector('english', COALESCE(NEW.location_label, '')), 'C');
+        setweight(to_tsvector('english', COALESCE(array_to_string(NEW.tags, ' '), '')), 'A');
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
 
 CREATE TRIGGER trg_posts_search_vector
-BEFORE INSERT OR UPDATE OF title, body, tags, location_label ON posts
+BEFORE INSERT OR UPDATE OF title, body, tags ON posts
 FOR EACH ROW EXECUTE FUNCTION posts_search_vector_update();
 
 CREATE INDEX idx_posts_created_id ON posts (created_at DESC, id DESC) WHERE NOT is_hidden;
-CREATE INDEX idx_posts_hot_id ON posts (hot_score DESC, created_at DESC, id DESC) WHERE NOT is_hidden;
-CREATE INDEX idx_posts_score_id ON posts (score DESC, created_at DESC, id DESC) WHERE NOT is_hidden;
 CREATE INDEX idx_posts_search_gin ON posts USING GIN (search_vector);
 CREATE INDEX idx_posts_tags_gin ON posts USING GIN (tags);
-CREATE INDEX idx_posts_expires ON posts (expires_at) WHERE expires_at IS NOT NULL;
 
 CREATE TABLE poll_options (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -227,7 +211,7 @@ CREATE TABLE poll_votes (
 );
 
 CREATE TABLE post_votes (
-    post_id UUID NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+    post_id UUID NOT NULL,
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     direction SMALLINT NOT NULL CHECK (direction IN (-1, 1)),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -235,7 +219,7 @@ CREATE TABLE post_votes (
 );
 
 CREATE TABLE post_user_states (
-    post_id UUID NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+    post_id UUID NOT NULL,
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     is_bookmarked BOOLEAN NOT NULL DEFAULT FALSE,
     is_muted BOOLEAN NOT NULL DEFAULT FALSE,
