@@ -84,6 +84,7 @@
 | :--- | :--- | :--- | :--- |
 | `GET /api/v1/feed` | Bearer | `?filter=hot\|fresh\|top\|confessions\|movies\|whisper&cursor=...&limit=20` | `{ "trending_headline": "...", "items": [FeedPostDto], "next_cursor": "..." \| null }` |
 | `POST /api/v1/posts` | Bearer | `{ "title", "body", "kind": "standard"\|"guessWho"\|"whisperAudio"\|"autoPurge", "audience": "campus"\|"friends"\|"hostel_18k", "is_anon", "location_label"?, "tags"?, "image_media_ids"?, "audio_media_id"?, "voice_mask"?, "poll"?: { "options": [...], "duration_hours", "question"? }, "expires_in_hours"? }` | `201 Created`: `FeedPostDto` (marks attached media, creates structured poll options) |
+| `DELETE /api/v1/posts/{post_id}` | Bearer | Path: `post_id` | Author-only deletion of a post or confession, cleans up attached media & votes, invalidates caches; `204 No Content` |
 | `POST /api/v1/posts/{post_id}/vote` | Bearer | `{ "direction": "up" \| "down" \| "none" }` | Updates score & `hot_score`, broadcasts `feed.post.metrics` via WS; `{ "post_id", "score", "user_vote" }` |
 | `POST /api/v1/posts/{post_id}/bookmark` | Bearer | Path: `post_id` | `{ "is_bookmarked": true }` |
 | `DELETE /api/v1/posts/{post_id}/bookmark` | Bearer | Path: `post_id` | `{ "is_bookmarked": false }` |
@@ -177,6 +178,7 @@
 | Method & Path | Auth | Request / Query | Response |
 | :--- | :--- | :--- | :--- |
 | `GET /api/v1/users/me` | Bearer | — | `UserProfileResponse` |
+| `GET /api/v1/users/me/activity` | Bearer | `?filter=all\|post\|posts\|confession\|confessions` | `{ "items": [MyActivityItemDto], "posts_count": 0, "confessions_count": 0 }` |
 | `PATCH /api/v1/users/me` | Bearer | `{ "bio"?: "<=120 chars", "avatar_emoji"? }` | `UserProfileResponse` |
 | `DELETE /api/v1/users/me` | Bearer | `{ "confirm": true }` | Cascades user deletion + cleans up user R2 objects; `204 No Content` |
 | `PATCH /api/v1/users/me/handle` | Bearer | `{ "handle": "..." }` | Validates `^[a-zA-Z0-9_]{3,20}$` & reserved list; `{ "handle": "..." }` |

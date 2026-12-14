@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
-    routing::{get, post},
+    routing::{delete, get, post},
     Json, Router,
 };
 use chrono::{DateTime, Utc};
@@ -28,6 +28,7 @@ pub fn router() -> Router<AppState> {
         .route("/feed/search", get(search_feed))
         .route("/search/discovery", get(get_search_discovery))
         .route("/posts", post(create_post))
+        .route("/posts/{post_id}", delete(delete_post))
         .route("/posts/{post_id}/vote", post(vote_post))
         .route(
             "/posts/{post_id}/bookmark",
@@ -889,6 +890,135 @@ async fn create_post(
         .ok_or_else(|| AppError::Internal("Created post disappeared".to_string()))?;
 
     Ok((StatusCode::CREATED, Json(created)))
+}
+
+async fn delete_post(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(post_id): Path<Uuid>,
+) -> AppResult<StatusCode> {
+    let mut tx = state.db.begin().await?;
+
+    let post_row: Option<(Uuid, Vec<String>, Option<String>)> = sqlx::query_as(
+        "SELECT author_id, image_urls, audio_media_id FROM posts WHERE id = $1 FOR UPDATE",
+    )
+    .bind(post_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    if let Some((author_id, image_urls, audio_media_id)) = post_row {
+        if author_id != auth.user_id {
+            return Err(AppError::Forbidden(
+                "You can only delete your own posts.".to_string(),
+            ));
+        }
+
+        let mut media_keys_to_delete: Vec<String> = Vec::new();
+        if let Some(ref audio_id) = audio_media_id {
+            let keys: Vec<String> =
+                sqlx::query_scalar("DELETE FROM media_assets WHERE id = $1 RETURNING r2_key")
+                    .bind(audio_id)
+                    .fetch_all(&mut *tx)
+                    .await?;
+            media_keys_to_delete.extend(keys);
+        }
+        if !image_urls.is_empty() {
+            let keys: Vec<String> = sqlx::query_scalar(
+                "DELETE FROM media_assets WHERE public_url = ANY($1) AND user_id = $2 RETURNING r2_key",
+            )
+            .bind(&image_urls)
+            .bind(auth.user_id)
+            .fetch_all(&mut *tx)
+            .await?;
+            media_keys_to_delete.extend(keys);
+        }
+
+        sqlx::query("DELETE FROM post_votes WHERE post_id = $1")
+            .bind(post_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM post_user_states WHERE post_id = $1")
+            .bind(post_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "DELETE FROM moderation_reports WHERE target_type = 'post' AND target_id = $1",
+        )
+        .bind(post_id)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query("DELETE FROM posts WHERE id = $1 AND author_id = $2")
+            .bind(post_id)
+            .bind(auth.user_id)
+            .execute(&mut *tx)
+            .await?;
+
+        tx.commit().await?;
+        state.hot_cache.invalidate_feeds();
+        state.hot_cache.invalidate_discovery();
+        crate::modules::media::spawn_media_object_cleanup(&state, media_keys_to_delete);
+
+        return Ok(StatusCode::NO_CONTENT);
+    }
+
+    let conf_row: Option<(Uuid, bool)> = sqlx::query_as(
+        "SELECT author_id, is_featured FROM confessions WHERE id = $1 FOR UPDATE",
+    )
+    .bind(post_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some((author_id, was_featured)) = conf_row else {
+        return Err(AppError::NotFound("Post not found.".to_string()));
+    };
+
+    if author_id != auth.user_id {
+        return Err(AppError::Forbidden(
+            "You can only delete your own confessions.".to_string(),
+        ));
+    }
+
+    sqlx::query("DELETE FROM post_votes WHERE post_id = $1")
+        .bind(post_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM post_user_states WHERE post_id = $1")
+        .bind(post_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM moderation_reports WHERE target_type = 'post' AND target_id = $1")
+        .bind(post_id)
+        .execute(&mut *tx)
+        .await?;
+
+    sqlx::query("DELETE FROM confessions WHERE id = $1 AND author_id = $2")
+        .bind(post_id)
+        .bind(auth.user_id)
+        .execute(&mut *tx)
+        .await?;
+
+    if was_featured {
+        sqlx::query(
+            r#"
+            UPDATE confessions
+            SET is_featured = TRUE
+            WHERE id = (
+                SELECT id FROM confessions
+                WHERE NOT is_hidden
+                ORDER BY created_at DESC, id DESC
+                LIMIT 1
+            )
+            "#,
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+    state.hot_cache.invalidate_all_content();
+
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn fetch_single_post_row(

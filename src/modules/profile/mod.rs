@@ -1,13 +1,15 @@
 pub mod models;
 
 use axum::{
-    extract::State,
+    extract::{Query, State},
     http::StatusCode,
     routing::{get, patch, post, put},
     Json, Router,
 };
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sqlx::FromRow;
 use uuid::Uuid;
 
 use crate::{
@@ -19,12 +21,13 @@ use crate::{
         profile::models::{fetch_user_profile, UserProfileResponse},
     },
     state::AppState,
-    utils::normalize_handle_input,
+    utils::{format_time_ago, normalize_handle_input},
 };
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/users/me", get(get_my_profile).patch(patch_my_profile).delete(delete_my_account))
+        .route("/users/me/activity", get(get_my_activity))
         .route("/users/me/handle", patch(patch_my_handle))
         .route("/users/me/deck", put(put_my_deck))
         .route("/users/me/about", patch(patch_my_about))
@@ -40,6 +43,223 @@ async fn get_my_profile(
 ) -> AppResult<Json<UserProfileResponse>> {
     let profile = fetch_user_profile(&state.db, auth.user_id).await?;
     Ok(Json(profile))
+}
+
+#[derive(Debug, Deserialize)]
+struct MyActivityQuery {
+    #[serde(default = "default_activity_filter")]
+    filter: String,
+}
+
+fn default_activity_filter() -> String {
+    "all".to_string()
+}
+
+fn normalize_activity_filter(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "post" | "posts" => "posts",
+        "confession" | "confessions" => "confessions",
+        _ => "all",
+    }
+}
+
+fn post_category_label(kind: &str, audience: &str) -> String {
+    let suffix = match kind {
+        "whisperAudio" => "Whisper Tape",
+        "movies" => "Movies & Music",
+        _ => match audience {
+            "hostel_18k" => "1.8K Hostel",
+            "friends" => "Friends",
+            _ => "Campus Life",
+        },
+    };
+    format!("Post · {suffix}")
+}
+
+fn confession_status_label(is_featured: bool, guesses_count: i32) -> String {
+    if is_featured {
+        "Featured".to_string()
+    } else if guesses_count > 0 {
+        "Live".to_string()
+    } else {
+        "No guesses yet".to_string()
+    }
+}
+
+#[derive(Debug, FromRow)]
+struct ActivityRow {
+    id: Uuid,
+    item_kind: String,
+    post_kind: String,
+    audience: String,
+    title: String,
+    body: String,
+    image_urls: Vec<String>,
+    clues: Vec<String>,
+    score: i32,
+    replies_count: i32,
+    is_featured: bool,
+    created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+struct MyActivityItemDto {
+    id: Uuid,
+    kind: &'static str,
+    category_label: String,
+    time_ago: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    body: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    score: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replies_count: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_thread_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    clues: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    guesses_count: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_confession_id: Option<Uuid>,
+}
+
+#[derive(Debug, Serialize)]
+struct MyActivityResponse {
+    items: Vec<MyActivityItemDto>,
+    posts_count: i64,
+    confessions_count: i64,
+}
+
+async fn get_my_activity(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Query(q): Query<MyActivityQuery>,
+) -> AppResult<Json<MyActivityResponse>> {
+    let filter_key = normalize_activity_filter(&q.filter);
+
+    let (counts, rows): ((i64, i64), Vec<ActivityRow>) = tokio::try_join!(
+        sqlx::query_as::<_, (i64, i64)>(
+            r#"
+            SELECT
+                (SELECT COUNT(*) FROM posts WHERE author_id = $1 AND NOT is_hidden),
+                (SELECT COUNT(*) FROM confessions WHERE author_id = $1 AND NOT is_hidden)
+            "#,
+        )
+        .bind(auth.user_id)
+        .fetch_one(&state.db),
+        sqlx::query_as::<_, ActivityRow>(
+            r#"
+            SELECT * FROM (
+                SELECT
+                    p.id,
+                    'post'::text AS item_kind,
+                    p.kind AS post_kind,
+                    p.audience,
+                    p.title,
+                    p.body,
+                    p.image_urls,
+                    '{}'::text[] AS clues,
+                    p.score,
+                    p.comment_count AS replies_count,
+                    FALSE AS is_featured,
+                    p.created_at
+                FROM posts p
+                WHERE p.author_id = $1
+                  AND NOT p.is_hidden
+                  AND $2 IN ('all', 'posts')
+
+                UNION ALL
+
+                SELECT
+                    c.id,
+                    'confession'::text AS item_kind,
+                    'guessWho'::text AS post_kind,
+                    'campus'::text AS audience,
+                    ''::text AS title,
+                    c.body,
+                    '{}'::text[] AS image_urls,
+                    CASE
+                        WHEN c.post_without_clues THEN '{}'::text[]
+                        WHEN c.custom_clues IS NOT NULL AND COALESCE(array_length(c.custom_clues, 1), 0) > 0 THEN c.custom_clues
+                        ELSE (
+                            CASE WHEN NULLIF(TRIM(COALESCE(c.first_letter_clue, '')), '') IS NOT NULL
+                                 THEN ARRAY['Starts with: ' || TRIM(c.first_letter_clue)] ELSE '{}'::text[] END
+                            ||
+                            CASE WHEN NULLIF(TRIM(COALESCE(c.branch_clue, '')), '') IS NOT NULL
+                                 THEN ARRAY['Branch: ' || TRIM(c.branch_clue)] ELSE '{}'::text[] END
+                        )
+                    END AS clues,
+                    c.score,
+                    c.guess_count AS replies_count,
+                    c.is_featured,
+                    c.created_at
+                FROM confessions c
+                WHERE c.author_id = $1
+                  AND NOT c.is_hidden
+                  AND $2 IN ('all', 'confessions')
+            ) activity
+            ORDER BY activity.created_at DESC, activity.id DESC
+            LIMIT 100
+            "#,
+        )
+        .bind(auth.user_id)
+        .bind(filter_key)
+        .fetch_all(&state.db)
+    )?;
+
+    let items = rows
+        .into_iter()
+        .map(|r| {
+            let time_ago = format_time_ago(r.created_at);
+            if r.item_kind == "confession" {
+                MyActivityItemDto {
+                    id: r.id,
+                    kind: "confession",
+                    category_label: "Confession · Guess Who".to_string(),
+                    time_ago,
+                    title: None,
+                    body: r.body,
+                    image_url: None,
+                    score: None,
+                    replies_count: None,
+                    target_thread_id: None,
+                    clues: Some(r.clues),
+                    guesses_count: Some(r.replies_count),
+                    status_label: Some(confession_status_label(r.is_featured, r.replies_count)),
+                    target_confession_id: Some(r.id),
+                }
+            } else {
+                MyActivityItemDto {
+                    id: r.id,
+                    kind: "post",
+                    category_label: post_category_label(&r.post_kind, &r.audience),
+                    time_ago,
+                    title: Some(r.title),
+                    body: r.body,
+                    image_url: r.image_urls.into_iter().next(),
+                    score: Some(r.score),
+                    replies_count: Some(r.replies_count),
+                    target_thread_id: Some(r.id),
+                    clues: None,
+                    guesses_count: None,
+                    status_label: None,
+                    target_confession_id: None,
+                }
+            }
+        })
+        .collect();
+
+    Ok(Json(MyActivityResponse {
+        items,
+        posts_count: counts.0,
+        confessions_count: counts.1,
+    }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -494,4 +714,91 @@ async fn delete_my_account(
     }
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn activity_filter_normalizes_expected_values() {
+        assert_eq!(normalize_activity_filter("all"), "all");
+        assert_eq!(normalize_activity_filter("post"), "posts");
+        assert_eq!(normalize_activity_filter("posts"), "posts");
+        assert_eq!(normalize_activity_filter("POSTS"), "posts");
+        assert_eq!(normalize_activity_filter("confession"), "confessions");
+        assert_eq!(normalize_activity_filter("confessions"), "confessions");
+        assert_eq!(normalize_activity_filter("other"), "all");
+    }
+
+    #[test]
+    fn activity_labels_and_json_shape_match_contract() {
+        assert_eq!(
+            post_category_label("standard", "campus"),
+            "Post · Campus Life"
+        );
+        assert_eq!(
+            post_category_label("standard", "hostel_18k"),
+            "Post · 1.8K Hostel"
+        );
+        assert_eq!(
+            post_category_label("whisperAudio", "campus"),
+            "Post · Whisper Tape"
+        );
+        assert_eq!(confession_status_label(true, 0), "Featured");
+        assert_eq!(confession_status_label(false, 3), "Live");
+        assert_eq!(confession_status_label(false, 0), "No guesses yet");
+
+        let post_id = Uuid::nil();
+        let conf_id = Uuid::from_u128(1);
+        let resp = MyActivityResponse {
+            items: vec![
+                MyActivityItemDto {
+                    id: post_id,
+                    kind: "post",
+                    category_label: "Post · Campus Life".to_string(),
+                    time_ago: "2h ago".to_string(),
+                    title: Some("Title".to_string()),
+                    body: "Body".to_string(),
+                    image_url: Some("https://cdn.example.com/pic.jpg".to_string()),
+                    score: Some(12),
+                    replies_count: Some(4),
+                    target_thread_id: Some(post_id),
+                    clues: None,
+                    guesses_count: None,
+                    status_label: None,
+                    target_confession_id: None,
+                },
+                MyActivityItemDto {
+                    id: conf_id,
+                    kind: "confession",
+                    category_label: "Confession · Guess Who".to_string(),
+                    time_ago: "1d ago".to_string(),
+                    title: None,
+                    body: "Confession body".to_string(),
+                    image_url: None,
+                    score: None,
+                    replies_count: None,
+                    target_thread_id: None,
+                    clues: Some(vec!["Starts with: A".to_string()]),
+                    guesses_count: Some(5),
+                    status_label: Some("Live".to_string()),
+                    target_confession_id: Some(conf_id),
+                },
+            ],
+            posts_count: 1,
+            confessions_count: 1,
+        };
+
+        let val = serde_json::to_value(&resp).unwrap();
+        assert_eq!(val["posts_count"], 1);
+        assert_eq!(val["confessions_count"], 1);
+        assert_eq!(val["items"][0]["kind"], "post");
+        assert_eq!(val["items"][0]["image_url"], "https://cdn.example.com/pic.jpg");
+        assert!(val["items"][0].get("clues").is_none());
+        assert_eq!(val["items"][1]["kind"], "confession");
+        assert_eq!(val["items"][1]["guesses_count"], 5);
+        assert!(val["items"][1].get("title").is_none());
+        assert!(val["items"][1].get("image_url").is_none());
+    }
 }

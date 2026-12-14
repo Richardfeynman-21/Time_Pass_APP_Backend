@@ -830,6 +830,29 @@ pub async fn delete_local_media_file(base_dir: &str, object_key: &str) {
     }
 }
 
+/// Spawns background deletion for stored S3/R2 or local media object keys.
+pub fn spawn_media_object_cleanup(state: &AppState, object_keys: Vec<String>) {
+    if object_keys.is_empty() {
+        return;
+    }
+    if state.config.is_s3_configured() {
+        let s3 = state.s3.clone();
+        let bucket = state.config.s3_bucket.clone();
+        tokio::spawn(async move {
+            for key in object_keys {
+                let _ = s3.delete_object().bucket(&bucket).key(&key).send().await;
+            }
+        });
+    } else {
+        let local_dir = state.config.local_media_dir.clone();
+        tokio::spawn(async move {
+            for key in object_keys {
+                delete_local_media_file(&local_dir, &key).await;
+            }
+        });
+    }
+}
+
 fn hmac_sha256(secret: &[u8], message: &[u8]) -> [u8; 32] {
     const BLOCK_SIZE: usize = 64;
     let mut key_block = [0u8; BLOCK_SIZE];
