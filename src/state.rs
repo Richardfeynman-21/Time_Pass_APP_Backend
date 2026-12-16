@@ -39,7 +39,6 @@ pub struct VerifiedCampusProfilePayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
     pub is_nitw_student: bool,
-    pub granted_scopes: Vec<String>,
 }
 
 #[derive(Debug, Clone)]

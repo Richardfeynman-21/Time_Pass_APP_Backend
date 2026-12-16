@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use axum::{
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     routing::{get, patch, post, put},
     Json, Router,
 };
@@ -14,6 +14,9 @@ use uuid::Uuid;
 
 use crate::{
     error::{AppError, AppResult},
+    idempotency::{
+        check_idempotency, hash_request_payload, resolve_idempotency_key, store_idempotency,
+    },
     middleware::auth::AuthUser,
     modules::notifications::{enqueue_admin_alert, enqueue_fcm_push, FcmPushRequest},
     pagination::{clamp_limit, Cursor, PaginatedResponse},
@@ -41,18 +44,11 @@ pub fn router() -> Router<AppState> {
             "/chats/{chat_id}/messages/{message_id}/forward",
             post(forward_message),
         )
-        .route("/chats/{chat_id}/reveal", post(request_reveal))
         .route("/chats/{chat_id}/mute", patch(mute_chat))
         .route("/chats/{chat_id}/report", post(report_chat))
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct RevealedIdentityDto {
-    pub real_name: String,
-    pub roll_no: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessageDto {
     pub id: Uuid,
     pub sender_label: String,
@@ -84,8 +80,6 @@ pub struct ChatConversationDto {
     pub unread_count: i64,
     pub is_read_receipt_shown: bool,
     pub is_muted: bool,
-    pub reveal_status: &'static str,
-    pub revealed_identity: Option<RevealedIdentityDto>,
     pub messages: Vec<ChatMessageDto>,
     pub next_messages_cursor: Option<String>,
     pub last_message_preview: Option<String>,
@@ -97,8 +91,6 @@ struct ConversationRow {
     id: Uuid,
     user_low_id: Uuid,
     user_high_id: Uuid,
-    user_low_revealed: bool,
-    user_high_revealed: bool,
     user_low_muted: bool,
     user_high_muted: bool,
     user_low_last_read_at: Option<DateTime<Utc>>,
@@ -110,8 +102,6 @@ struct ConversationRow {
     peer_handle: Option<String>,
     peer_emoji: String,
     peer_is_verified: bool,
-    revealed_real_name: Option<String>,
-    revealed_roll_no: Option<String>,
     unread_count: i64,
 }
 
@@ -158,24 +148,20 @@ async fn list_chats(
     };
 
     let filter = match q.filter.as_str() {
-        "mutualReveals" | "expiring" => q.filter.as_str(),
+        "expiring" => "expiring",
         _ => "all",
     };
 
-    // CRITICAL PII GATE: real_name and roll_no are NULLed in SQL unless BOTH flags are TRUE.
     let rows: Vec<ConversationRow> = sqlx::query_as(
         r#"
         SELECT
             c.id, c.user_low_id, c.user_high_id,
-            c.user_low_revealed, c.user_high_revealed,
             c.user_low_muted, c.user_high_muted,
             c.user_low_last_read_at, c.user_high_last_read_at,
             c.is_expiring, c.expires_at, c.last_message_at, c.last_message_preview,
             u.handle AS peer_handle,
             u.avatar_emoji AS peer_emoji,
             u.is_nitw_student AS peer_is_verified,
-            CASE WHEN c.user_low_revealed AND c.user_high_revealed THEN u.real_name ELSE NULL END AS revealed_real_name,
-            CASE WHEN c.user_low_revealed AND c.user_high_revealed THEN u.roll_no ELSE NULL END AS revealed_roll_no,
             (
                 SELECT COUNT(*)::bigint
                 FROM messages m
@@ -196,7 +182,6 @@ async fn list_chats(
         )
         AND (
             $2 = 'all'
-            OR ($2 = 'mutualReveals' AND c.user_low_revealed AND c.user_high_revealed)
             OR ($2 = 'expiring' AND c.is_expiring)
         )
         AND (NOT $3 OR (c.last_message_at, c.id) < ($4, $5))
@@ -239,11 +224,21 @@ async fn list_chats(
     Ok(Json(PaginatedResponse { items, next_cursor }))
 }
 
+#[derive(Debug, Deserialize)]
+struct GetChatQuery {
+    #[serde(default)]
+    mark_read: bool,
+}
+
 async fn get_chat(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(chat_id): Path<Uuid>,
+    Query(q): Query<GetChatQuery>,
 ) -> AppResult<Json<ChatConversationDto>> {
+    if q.mark_read {
+        mark_chat_read_if_unread(&state, auth.user_id, chat_id).await?;
+    }
     let dto = fetch_conversation_dto(&state.db, auth.user_id, chat_id).await?;
     Ok(Json(dto))
 }
@@ -257,15 +252,12 @@ pub async fn fetch_conversation_dto(
         r#"
         SELECT
             c.id, c.user_low_id, c.user_high_id,
-            c.user_low_revealed, c.user_high_revealed,
             c.user_low_muted, c.user_high_muted,
             c.user_low_last_read_at, c.user_high_last_read_at,
             c.is_expiring, c.expires_at, c.last_message_at, c.last_message_preview,
             u.handle AS peer_handle,
             u.avatar_emoji AS peer_emoji,
             u.is_nitw_student AS peer_is_verified,
-            CASE WHEN c.user_low_revealed AND c.user_high_revealed THEN u.real_name ELSE NULL END AS revealed_real_name,
-            CASE WHEN c.user_low_revealed AND c.user_high_revealed THEN u.roll_no ELSE NULL END AS revealed_roll_no,
             (
                 SELECT COUNT(*)::bigint
                 FROM messages m
@@ -298,32 +290,6 @@ pub async fn fetch_conversation_dto(
 
 fn map_conversation_dto(r: ConversationRow, caller_id: Uuid) -> ChatConversationDto {
     let caller_is_low = r.user_low_id == caller_id;
-    let self_revealed = if caller_is_low {
-        r.user_low_revealed
-    } else {
-        r.user_high_revealed
-    };
-    let peer_revealed = if caller_is_low {
-        r.user_high_revealed
-    } else {
-        r.user_low_revealed
-    };
-
-    let reveal_status = match (self_revealed, peer_revealed) {
-        (true, true) => "mutuallyRevealed",
-        (true, false) => "selfRequested",
-        (false, true) => "peerRequested",
-        (false, false) => "anonymous",
-    };
-
-    let revealed_identity = if reveal_status == "mutuallyRevealed" {
-        r.revealed_real_name.map(|real_name| RevealedIdentityDto {
-            real_name,
-            roll_no: r.revealed_roll_no.unwrap_or_default(),
-        })
-    } else {
-        None
-    };
 
     let is_muted = if caller_is_low {
         r.user_low_muted
@@ -356,8 +322,6 @@ fn map_conversation_dto(r: ConversationRow, caller_id: Uuid) -> ChatConversation
         unread_count: r.unread_count,
         is_read_receipt_shown,
         is_muted,
-        reveal_status,
-        revealed_identity,
         messages: Vec::new(),
         next_messages_cursor: None,
         last_message_preview: r.last_message_preview,
@@ -368,6 +332,8 @@ fn map_conversation_dto(r: ConversationRow, caller_id: Uuid) -> ChatConversation
 struct MessagesQuery {
     cursor: Option<String>,
     limit: Option<i64>,
+    #[serde(default)]
+    mark_read: bool,
 }
 
 async fn list_messages(
@@ -376,6 +342,9 @@ async fn list_messages(
     Path(chat_id): Path<Uuid>,
     Query(q): Query<MessagesQuery>,
 ) -> AppResult<Json<PaginatedResponse<ChatMessageDto>>> {
+    if q.mark_read {
+        mark_chat_read_if_unread(&state, auth.user_id, chat_id).await?;
+    }
     let (_, _, caller_is_low) = ensure_chat_participant_side(&state.db, auth.user_id, chat_id).await?;
 
     let limit = clamp_limit(q.limit, 50, 100);
@@ -481,14 +450,18 @@ struct SendMessageRequest {
     media_id: Option<String>,
     #[serde(default)]
     audio_media_id: Option<String>,
+    #[serde(default)]
+    client_nonce: Option<String>,
 }
 
 async fn send_message(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(chat_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(req): Json<SendMessageRequest>,
 ) -> AppResult<(StatusCode, Json<ChatMessageDto>)> {
+    let idempotency_key = resolve_idempotency_key(&headers, req.client_nonce.as_deref())?;
     let text = req.text.trim();
     if text.is_empty() && req.media_id.is_none() && req.audio_media_id.is_none() {
         return Err(AppError::validation(
@@ -497,7 +470,28 @@ async fn send_message(
     }
 
     let (peer_id, peer_muted) = ensure_chat_participant(&state.db, auth.user_id, chat_id).await?;
+    let scope = format!("POST:/chats/{chat_id}/messages");
+    let request_hash = if idempotency_key.is_some() {
+        hash_request_payload(&(
+            text,
+            req.reply_to_message_id,
+            &req.media_id,
+            &req.audio_media_id,
+        ))?
+    } else {
+        String::new()
+    };
+
     let mut tx = state.db.begin().await?;
+
+    if let Some(ref key) = idempotency_key {
+        if let Some(cached) =
+            check_idempotency::<ChatMessageDto>(&mut tx, auth.user_id, &scope, key, &request_hash)
+                .await?
+        {
+            return Ok(cached);
+        }
+    }
 
     let mut media_url: Option<String> = None;
     if let Some(ref mid) = req.media_id {
@@ -554,7 +548,7 @@ async fn send_message(
         reply_preview_text = rtxt;
     }
 
-    let msg_id: Uuid = sqlx::query_scalar(
+    let (msg_id, msg_created_at): (Uuid, DateTime<Utc>) = sqlx::query_as(
         r#"
         INSERT INTO messages (
             conversation_id, sender_id, text, is_system_notice,
@@ -562,7 +556,7 @@ async fn send_message(
             audio_media_id, audio_url, audio_duration_label
         )
         VALUES ($1, $2, $3, FALSE, $4, $5, $6, $7, $8, $9)
-        RETURNING id
+        RETURNING id, created_at
         "#,
     )
     .bind(chat_id)
@@ -607,9 +601,7 @@ async fn send_message(
             .await?
             .flatten();
 
-    tx.commit().await?;
-
-    let timestamp_label = Utc::now().format("%H:%M").to_string();
+    let timestamp_label = msg_created_at.format("%H:%M").to_string();
     let outbound_dto = ChatMessageDto {
         id: msg_id,
         sender_label: "You".to_string(),
@@ -625,6 +617,21 @@ async fn send_message(
         reactions: HashMap::new(),
         my_reaction: None,
     };
+
+    if let Some(ref key) = idempotency_key {
+        store_idempotency(
+            &mut tx,
+            auth.user_id,
+            &scope,
+            key,
+            &request_hash,
+            StatusCode::CREATED,
+            &outbound_dto,
+        )
+        .await?;
+    }
+
+    tx.commit().await?;
 
     let peer_label = format_at_handle(sender_handle.as_deref());
     let inbound_dto = ChatMessageDto {
@@ -695,9 +702,82 @@ async fn mark_read(
     Path(chat_id): Path<Uuid>,
     _body: Option<Json<MarkReadRequest>>,
 ) -> AppResult<Json<MarkReadResponse>> {
-    let (peer_id, _) = ensure_chat_participant(&state.db, auth.user_id, chat_id).await?;
-    let now = Utc::now();
+    mark_chat_read_if_unread(&state, auth.user_id, chat_id).await?;
+    Ok(Json(MarkReadResponse { unread_count: 0 }))
+}
 
+#[derive(Debug, FromRow)]
+struct MarkReadConvRow {
+    user_low_id: Uuid,
+    user_high_id: Uuid,
+    user_low_last_read_at: Option<DateTime<Utc>>,
+    user_high_last_read_at: Option<DateTime<Utc>>,
+}
+
+/// Marks a conversation as read for `user_id` under a row lock and emits `chat.read` to the peer
+/// only if there were actually unread messages, making concurrent/repeated read calls a safe no-op.
+async fn mark_chat_read_if_unread(
+    state: &AppState,
+    user_id: Uuid,
+    chat_id: Uuid,
+) -> AppResult<()> {
+    let mut tx = state.db.begin().await?;
+
+    let conv: Option<MarkReadConvRow> = sqlx::query_as(
+        r#"
+        SELECT user_low_id, user_high_id, user_low_last_read_at, user_high_last_read_at
+        FROM conversations
+        WHERE id = $1
+          AND (
+              (user_low_id = $2 AND NOT user_low_deleted)
+              OR
+              (user_high_id = $2 AND NOT user_high_deleted)
+          )
+        FOR UPDATE
+        "#,
+    )
+    .bind(chat_id)
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some(conv) = conv else {
+        return Err(AppError::NotFound("Conversation not found.".to_string()));
+    };
+
+    let caller_is_low = conv.user_low_id == user_id;
+    let peer_id = if caller_is_low {
+        conv.user_high_id
+    } else {
+        conv.user_low_id
+    };
+    let caller_last_read_at = if caller_is_low {
+        conv.user_low_last_read_at
+    } else {
+        conv.user_high_last_read_at
+    };
+
+    let latest_unread_at: Option<DateTime<Utc>> = sqlx::query_scalar(
+        r#"
+        SELECT MAX(created_at)
+        FROM messages
+        WHERE conversation_id = $1
+          AND sender_id IS DISTINCT FROM $2
+          AND ($3::timestamptz IS NULL OR created_at > $3)
+        "#,
+    )
+    .bind(chat_id)
+    .bind(user_id)
+    .bind(caller_last_read_at)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let Some(max_unread_at) = latest_unread_at else {
+        tx.commit().await?;
+        return Ok(());
+    };
+
+    let read_at = Utc::now().max(max_unread_at);
     sqlx::query(
         r#"
         UPDATE conversations
@@ -708,10 +788,12 @@ async fn mark_read(
         "#,
     )
     .bind(chat_id)
-    .bind(auth.user_id)
-    .bind(now)
-    .execute(&state.db)
+    .bind(user_id)
+    .bind(read_at)
+    .execute(&mut *tx)
     .await?;
+
+    tx.commit().await?;
 
     state.ws_hub.send_to_user(
         peer_id,
@@ -719,12 +801,12 @@ async fn mark_read(
             "chat.read",
             json!({
                 "chat_id": chat_id,
-                "read_at": now.to_rfc3339(),
+                "read_at": read_at.to_rfc3339(),
             }),
         ),
     );
 
-    Ok(Json(MarkReadResponse { unread_count: 0 }))
+    Ok(())
 }
 
 #[derive(Debug, Deserialize)]
@@ -844,38 +926,60 @@ async fn delete_reaction(
 #[derive(Debug, Deserialize)]
 struct ForwardRequest {
     target_chat_id: Uuid,
+    #[serde(default)]
+    client_nonce: Option<String>,
 }
 
 async fn forward_message(
     auth: AuthUser,
     State(state): State<AppState>,
     Path((chat_id, message_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
     Json(req): Json<ForwardRequest>,
 ) -> AppResult<(StatusCode, Json<ChatMessageDto>)> {
+    let idempotency_key = resolve_idempotency_key(&headers, req.client_nonce.as_deref())?;
     ensure_chat_participant(&state.db, auth.user_id, chat_id).await?;
     let (target_peer_id, target_peer_muted) =
         ensure_chat_participant(&state.db, auth.user_id, req.target_chat_id).await?;
+
+    let scope = format!("POST:/chats/{chat_id}/messages/{message_id}/forward");
+    let request_hash = if idempotency_key.is_some() {
+        hash_request_payload(&req.target_chat_id)?
+    } else {
+        String::new()
+    };
+
+    let mut tx = state.db.begin().await?;
+
+    if let Some(ref key) = idempotency_key {
+        if let Some(cached) =
+            check_idempotency::<ChatMessageDto>(&mut tx, auth.user_id, &scope, key, &request_hash)
+                .await?
+        {
+            return Ok(cached);
+        }
+    }
 
     let orig: Option<(String, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
         "SELECT text, media_url, audio_url, audio_duration_label FROM messages WHERE id = $1 AND conversation_id = $2",
     )
     .bind(message_id)
     .bind(chat_id)
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *tx)
     .await?;
 
     let Some((text, media_url, audio_url, audio_duration_label)) = orig else {
         return Err(AppError::NotFound("Message not found.".to_string()));
     };
 
-    let new_msg_id: Uuid = sqlx::query_scalar(
+    let (new_msg_id, msg_created_at): (Uuid, DateTime<Utc>) = sqlx::query_as(
         r#"
         INSERT INTO messages (
             conversation_id, sender_id, text, is_system_notice,
             media_url, audio_url, audio_duration_label
         )
         VALUES ($1, $2, $3, FALSE, $4, $5, $6)
-        RETURNING id
+        RETURNING id, created_at
         "#,
     )
     .bind(req.target_chat_id)
@@ -884,7 +988,7 @@ async fn forward_message(
     .bind(&media_url)
     .bind(&audio_url)
     .bind(&audio_duration_label)
-    .fetch_one(&state.db)
+    .fetch_one(&mut *tx)
     .await?;
 
     let preview = if !text.is_empty() {
@@ -896,20 +1000,27 @@ async fn forward_message(
     };
 
     sqlx::query(
-        "UPDATE conversations SET last_message_at = NOW(), last_message_preview = $2 WHERE id = $1",
+        r#"
+        UPDATE conversations
+        SET last_message_at = NOW(),
+            last_message_preview = $2,
+            user_low_deleted = FALSE,
+            user_high_deleted = FALSE
+        WHERE id = $1
+        "#,
     )
     .bind(req.target_chat_id)
     .bind(&preview)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
 
     let sender_handle: Option<String> = sqlx::query_scalar("SELECT handle FROM users WHERE id = $1")
         .bind(auth.user_id)
-        .fetch_optional(&state.db)
+        .fetch_optional(&mut *tx)
         .await?
         .flatten();
 
-    let timestamp_label = Utc::now().format("%H:%M").to_string();
+    let timestamp_label = msg_created_at.format("%H:%M").to_string();
     let outbound = ChatMessageDto {
         id: new_msg_id,
         sender_label: "You".to_string(),
@@ -925,6 +1036,21 @@ async fn forward_message(
         reactions: HashMap::new(),
         my_reaction: None,
     };
+
+    if let Some(ref key) = idempotency_key {
+        store_idempotency(
+            &mut tx,
+            auth.user_id,
+            &scope,
+            key,
+            &request_hash,
+            StatusCode::CREATED,
+            &outbound,
+        )
+        .await?;
+    }
+
+    tx.commit().await?;
 
     let peer_label = format_at_handle(sender_handle.as_deref());
     let inbound = ChatMessageDto {
@@ -976,209 +1102,6 @@ async fn forward_message(
     Ok((StatusCode::CREATED, Json(outbound)))
 }
 
-#[derive(Debug, Deserialize)]
-struct RevealRequest {
-    #[serde(default = "default_true")]
-    accept: bool,
-}
-
-fn default_true() -> bool {
-    true
-}
-
-#[derive(Debug, Serialize)]
-struct RevealResponse {
-    reveal_status: &'static str,
-    revealed_identity: Option<RevealedIdentityDto>,
-    system_message: Option<ChatMessageDto>,
-}
-
-async fn request_reveal(
-    auth: AuthUser,
-    State(state): State<AppState>,
-    Path(chat_id): Path<Uuid>,
-    Json(req): Json<RevealRequest>,
-) -> AppResult<Json<RevealResponse>> {
-    if !req.accept {
-        return Err(AppError::validation_field(
-            "accept",
-            "accept must be true to consent to mutual reveal.",
-        ));
-    }
-
-    let mut tx = state.db.begin().await?;
-
-    let conv: Option<(Uuid, Uuid, bool, bool, bool, bool)> = sqlx::query_as(
-        r#"
-        SELECT user_low_id, user_high_id, user_low_revealed, user_high_revealed, user_low_muted, user_high_muted
-        FROM conversations
-        WHERE id = $1 AND (user_low_id = $2 OR user_high_id = $2)
-        FOR UPDATE
-        "#,
-    )
-    .bind(chat_id)
-    .bind(auth.user_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-
-    let Some((low_id, high_id, mut low_rev, mut high_rev, low_muted, high_muted)) = conv else {
-        return Err(AppError::NotFound("Conversation not found.".to_string()));
-    };
-
-    let caller_is_low = auth.user_id == low_id;
-    let peer_id = if caller_is_low { high_id } else { low_id };
-    let peer_muted = if caller_is_low { high_muted } else { low_muted };
-
-    let already_self_revealed = if caller_is_low { low_rev } else { high_rev };
-    if !already_self_revealed {
-        if caller_is_low {
-            low_rev = true;
-            sqlx::query("UPDATE conversations SET user_low_revealed = TRUE WHERE id = $1")
-                .bind(chat_id)
-                .execute(&mut *tx)
-                .await?;
-        } else {
-            high_rev = true;
-            sqlx::query("UPDATE conversations SET user_high_revealed = TRUE WHERE id = $1")
-                .bind(chat_id)
-                .execute(&mut *tx)
-                .await?;
-        }
-    }
-
-    let mutually_revealed = low_rev && high_rev;
-    let notice_text = if mutually_revealed {
-        "Mutual Reveal complete! You can now see each other's verified campus identity."
-    } else {
-        "Identity reveal requested. Waiting for mutual confirmation."
-    };
-
-    let sys_msg_id: Uuid = sqlx::query_scalar(
-        r#"
-        INSERT INTO messages (conversation_id, sender_id, text, is_system_notice)
-        VALUES ($1, NULL, $2, TRUE)
-        RETURNING id
-        "#,
-    )
-    .bind(chat_id)
-    .bind(notice_text)
-    .fetch_one(&mut *tx)
-    .await?;
-
-    sqlx::query(
-        "UPDATE conversations SET last_message_at = NOW(), last_message_preview = $2 WHERE id = $1",
-    )
-    .bind(chat_id)
-    .bind(notice_text)
-    .execute(&mut *tx)
-    .await?;
-
-    let mut caller_revealed_identity: Option<RevealedIdentityDto> = None;
-    let mut peer_revealed_identity: Option<RevealedIdentityDto> = None;
-
-    if mutually_revealed {
-        let peer_info: (String, String) = sqlx::query_as(
-            "SELECT real_name, roll_no FROM users WHERE id = $1",
-        )
-        .bind(peer_id)
-        .fetch_one(&mut *tx)
-        .await?;
-        caller_revealed_identity = Some(RevealedIdentityDto {
-            real_name: peer_info.0,
-            roll_no: peer_info.1,
-        });
-
-        let caller_info: (String, String) = sqlx::query_as(
-            "SELECT real_name, roll_no FROM users WHERE id = $1",
-        )
-        .bind(auth.user_id)
-        .fetch_one(&mut *tx)
-        .await?;
-        peer_revealed_identity = Some(RevealedIdentityDto {
-            real_name: caller_info.0,
-            roll_no: caller_info.1,
-        });
-    }
-
-    tx.commit().await?;
-
-    let sys_msg = ChatMessageDto {
-        id: sys_msg_id,
-        sender_label: "System".to_string(),
-        is_outbound: false,
-        text: notice_text.to_string(),
-        timestamp_label: Utc::now().format("%H:%M").to_string(),
-        is_system_notice: true,
-        reply_to_message_id: None,
-        reply_preview_text: None,
-        media_url: None,
-        audio_url: None,
-        audio_duration_label: None,
-        reactions: HashMap::new(),
-        my_reaction: None,
-    };
-
-    let caller_status = if mutually_revealed {
-        "mutuallyRevealed"
-    } else {
-        "selfRequested"
-    };
-    let peer_status = if mutually_revealed {
-        "mutuallyRevealed"
-    } else {
-        "peerRequested"
-    };
-
-    state.ws_hub.send_to_user(
-        peer_id,
-        ServerEvent::new(
-            "chat.reveal.updated",
-            json!({
-                "chat_id": chat_id,
-                "reveal_status": peer_status,
-                "revealed_identity": peer_revealed_identity,
-                "system_message": sys_msg,
-            }),
-        ),
-    );
-
-    if !peer_muted {
-        let (title, body) = if mutually_revealed {
-            (
-                "Mutual Reveal Unlocked!".to_string(),
-                "You and your match mutually revealed your verified campus identities.".to_string(),
-            )
-        } else {
-            (
-                "Mutual Reveal Request".to_string(),
-                "Your match wants to mutually reveal identities.".to_string(),
-            )
-        };
-        let _ = enqueue_fcm_push(
-            &state.db,
-            &state.notif_notify,
-            FcmPushRequest {
-                recipient_user_id: peer_id,
-                category: "mutual_reveal".to_string(),
-                channel_id: "messages".to_string(),
-                title,
-                body,
-                route: format!("/messages/{chat_id}"),
-                entity_id: Some(chat_id.to_string()),
-                chat_id: Some(chat_id.to_string()),
-                run_at: None,
-            },
-        )
-        .await;
-    }
-
-    Ok(Json(RevealResponse {
-        reveal_status: caller_status,
-        revealed_identity: caller_revealed_identity,
-        system_message: Some(sys_msg),
-    }))
-}
-
 #[derive(Debug, Deserialize, Serialize)]
 struct MuteChatPayload {
     is_muted: bool,
@@ -1190,22 +1113,30 @@ async fn mute_chat(
     Path(chat_id): Path<Uuid>,
     Json(req): Json<MuteChatPayload>,
 ) -> AppResult<Json<MuteChatPayload>> {
-    ensure_chat_participant(&state.db, auth.user_id, chat_id).await?;
-
-    sqlx::query(
+    let updated: Option<Uuid> = sqlx::query_scalar(
         r#"
         UPDATE conversations
         SET
             user_low_muted = CASE WHEN user_low_id = $2 THEN $3 ELSE user_low_muted END,
             user_high_muted = CASE WHEN user_high_id = $2 THEN $3 ELSE user_high_muted END
         WHERE id = $1
+          AND (
+              (user_low_id = $2 AND NOT user_low_deleted)
+              OR
+              (user_high_id = $2 AND NOT user_high_deleted)
+          )
+        RETURNING id
         "#,
     )
     .bind(chat_id)
     .bind(auth.user_id)
     .bind(req.is_muted)
-    .execute(&state.db)
+    .fetch_optional(&state.db)
     .await?;
+
+    if updated.is_none() {
+        return Err(AppError::NotFound("Conversation not found.".to_string()));
+    }
 
     Ok(Json(MuteChatPayload {
         is_muted: req.is_muted,
@@ -1217,28 +1148,36 @@ async fn delete_chat(
     State(state): State<AppState>,
     Path(chat_id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
-    ensure_chat_participant(&state.db, auth.user_id, chat_id).await?;
-
-    sqlx::query(
+    let deleted_flags: Option<(bool, bool)> = sqlx::query_as(
         r#"
         UPDATE conversations
         SET
             user_low_deleted = CASE WHEN user_low_id = $2 THEN TRUE ELSE user_low_deleted END,
             user_high_deleted = CASE WHEN user_high_id = $2 THEN TRUE ELSE user_high_deleted END
         WHERE id = $1
+          AND (
+              (user_low_id = $2 AND NOT user_low_deleted)
+              OR
+              (user_high_id = $2 AND NOT user_high_deleted)
+          )
+        RETURNING user_low_deleted, user_high_deleted
         "#,
     )
     .bind(chat_id)
     .bind(auth.user_id)
-    .execute(&state.db)
+    .fetch_optional(&state.db)
     .await?;
 
-    sqlx::query(
-        "DELETE FROM conversations WHERE id = $1 AND user_low_deleted = TRUE AND user_high_deleted = TRUE",
-    )
-    .bind(chat_id)
-    .execute(&state.db)
-    .await?;
+    let Some((low_deleted, high_deleted)) = deleted_flags else {
+        return Err(AppError::NotFound("Conversation not found.".to_string()));
+    };
+
+    if low_deleted && high_deleted {
+        sqlx::query("DELETE FROM conversations WHERE id = $1")
+            .bind(chat_id)
+            .execute(&state.db)
+            .await?;
+    }
 
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1361,4 +1300,35 @@ fn build_reaction_counts(low: Option<&str>, high: Option<&str>) -> HashMap<Strin
         *map.entry(e.to_string()).or_insert(0) += 1;
     }
     map
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn query_and_request_dtos_remain_backward_compatible() {
+        let get_default: GetChatQuery = serde_json::from_str("{}").unwrap();
+        assert!(!get_default.mark_read);
+
+        let get_mark: GetChatQuery = serde_json::from_str(r#"{"mark_read": true}"#).unwrap();
+        assert!(get_mark.mark_read);
+
+        let msg_q: MessagesQuery = serde_json::from_str("{}").unwrap();
+        assert!(!msg_q.mark_read);
+
+        let send_req: SendMessageRequest = serde_json::from_str(r#"{"text":"hi"}"#).unwrap();
+        assert_eq!(send_req.text, "hi");
+        assert!(send_req.client_nonce.is_none());
+
+        let send_nonce: SendMessageRequest =
+            serde_json::from_str(r#"{"text":"hi","client_nonce":"abc-123"}"#).unwrap();
+        assert_eq!(send_nonce.client_nonce.as_deref(), Some("abc-123"));
+
+        let target_id = Uuid::new_v4();
+        let fwd_req: ForwardRequest =
+            serde_json::from_value(json!({ "target_chat_id": target_id })).unwrap();
+        assert_eq!(fwd_req.target_chat_id, target_id);
+        assert!(fwd_req.client_nonce.is_none());
+    }
 }

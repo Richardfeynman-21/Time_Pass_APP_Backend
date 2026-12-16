@@ -1,6 +1,7 @@
 mod cache;
 mod config;
 mod error;
+mod idempotency;
 mod middleware;
 mod modules;
 mod pagination;
@@ -43,7 +44,7 @@ use crate::{
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    dotenvy::dotenv().ok();
+    let dotenv_err = dotenvy::dotenv().err();
 
     tracing_subscriber::registry()
         .with(
@@ -52,6 +53,12 @@ async fn main() -> anyhow::Result<()> {
         )
         .with(tracing_subscriber::fmt::layer())
         .init();
+
+    if let Some(err) = dotenv_err {
+        if !err.not_found() {
+            tracing::warn!(error = %err, "Failed to parse .env file completely");
+        }
+    }
 
     let config = Arc::new(Config::from_env()?);
 
@@ -63,6 +70,8 @@ async fn main() -> anyhow::Result<()> {
 
     sqlx::migrate!("./migrations").run(&db).await?;
     tracing::info!("PostgreSQL migrations applied successfully");
+
+    modules::admin::bootstrap_initial_admin(&db, &config).await?;
 
     let s3 = build_s3_client(&config).await;
     let http = reqwest::Client::builder()
@@ -105,7 +114,8 @@ async fn main() -> anyhow::Result<()> {
         .merge(modules::connect::router())
         .merge(modules::chats::router())
         .merge(modules::profile::router())
-        .merge(modules::notifications::routes::router());
+        .merge(modules::notifications::routes::router())
+        .merge(modules::admin::router());
 
     let app = Router::new()
         .route("/healthz", get(healthz))

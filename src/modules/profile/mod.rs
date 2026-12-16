@@ -273,34 +273,47 @@ async fn patch_my_profile(
     State(state): State<AppState>,
     Json(req): Json<PatchProfileRequest>,
 ) -> AppResult<Json<UserProfileResponse>> {
-    if let Some(ref bio) = req.bio {
-        let trimmed = bio.trim();
-        if trimmed.chars().count() > 120 {
-            return Err(AppError::validation_field(
-                "bio",
-                "Bio must be 120 characters or less.",
-            ));
+    let bio = match req.bio.as_deref().map(str::trim) {
+        Some(trimmed) => {
+            if trimmed.chars().count() > 120 {
+                return Err(AppError::validation_field(
+                    "bio",
+                    "Bio must be 120 characters or less.",
+                ));
+            }
+            Some(trimmed.to_string())
         }
-        sqlx::query("UPDATE users SET bio = $2, updated_at = NOW() WHERE id = $1")
-            .bind(auth.user_id)
-            .bind(trimmed)
-            .execute(&state.db)
-            .await?;
-    }
+        None => None,
+    };
 
-    if let Some(ref emoji) = req.avatar_emoji {
-        let trimmed = emoji.trim();
-        if trimmed.is_empty() || trimmed.chars().count() > 8 {
-            return Err(AppError::validation_field(
-                "avatar_emoji",
-                "Invalid avatar emoji.",
-            ));
+    let avatar_emoji = match req.avatar_emoji.as_deref().map(str::trim) {
+        Some(trimmed) => {
+            if trimmed.is_empty() || trimmed.chars().count() > 8 {
+                return Err(AppError::validation_field(
+                    "avatar_emoji",
+                    "Invalid avatar emoji.",
+                ));
+            }
+            Some(trimmed.to_string())
         }
-        sqlx::query("UPDATE users SET avatar_emoji = $2, updated_at = NOW() WHERE id = $1")
-            .bind(auth.user_id)
-            .bind(trimmed)
-            .execute(&state.db)
-            .await?;
+        None => None,
+    };
+
+    if bio.is_some() || avatar_emoji.is_some() {
+        sqlx::query(
+            r#"
+            UPDATE users
+            SET bio = COALESCE($2, bio),
+                avatar_emoji = COALESCE($3, avatar_emoji),
+                updated_at = NOW()
+            WHERE id = $1
+            "#,
+        )
+        .bind(auth.user_id)
+        .bind(bio)
+        .bind(avatar_emoji)
+        .execute(&state.db)
+        .await?;
     }
 
     let profile = fetch_user_profile(&state.db, auth.user_id).await?;
@@ -362,8 +375,45 @@ struct PutDeckRequest {
     active_deck_id: String,
     lead_prompt_label: String,
     lead_prompt_answer: String,
+    #[serde(default)]
+    second_prompt_label: Option<String>,
+    #[serde(default)]
+    second_prompt_answer: Option<String>,
     vibe_chips: Vec<String>,
     show_deck_in_connect: bool,
+}
+
+fn normalize_optional_prompt(
+    label: Option<String>,
+    answer: Option<String>,
+) -> AppResult<(Option<String>, Option<String>)> {
+    let clean_label = label
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let clean_answer = answer
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    match (clean_label, clean_answer) {
+        (None, None) => Ok((None, None)),
+        (Some(l), Some(a)) => {
+            if a.chars().count() > 110 {
+                return Err(AppError::validation_field(
+                    "second_prompt_answer",
+                    "Second prompt answer must be between 1 and 110 characters.",
+                ));
+            }
+            Ok((Some(l), Some(a)))
+        }
+        (None, Some(_)) => Err(AppError::validation_field(
+            "second_prompt_label",
+            "Please choose or enter a second prompt.",
+        )),
+        (Some(_), None) => Err(AppError::validation_field(
+            "second_prompt_answer",
+            "Second prompt answer must be between 1 and 110 characters.",
+        )),
+    }
 }
 
 async fn put_my_deck(
@@ -385,6 +435,8 @@ async fn put_my_deck(
             "Prompt answer must be between 1 and 110 characters.",
         ));
     }
+    let (second_prompt_label, second_prompt_answer) =
+        normalize_optional_prompt(req.second_prompt_label, req.second_prompt_answer)?;
     let chips: Vec<String> = req
         .vibe_chips
         .into_iter()
@@ -409,8 +461,10 @@ async fn put_my_deck(
         SET active_deck_id = $2,
             lead_prompt_label = $3,
             lead_prompt_answer = $4,
-            vibe_chips = $5,
-            show_deck_in_connect = $6,
+            second_prompt_label = $5,
+            second_prompt_answer = $6,
+            vibe_chips = $7,
+            show_deck_in_connect = $8,
             updated_at = NOW()
         WHERE id = $1
         "#,
@@ -419,6 +473,8 @@ async fn put_my_deck(
     .bind(deck_id)
     .bind(prompt_label)
     .bind(answer)
+    .bind(second_prompt_label)
+    .bind(second_prompt_answer)
     .bind(&chips)
     .bind(req.show_deck_in_connect)
     .execute(&state.db)
@@ -452,31 +508,31 @@ async fn patch_my_about(
         ));
     }
 
-    if let Some(ref g) = req.gender {
-        let trimmed = g.trim();
-        if !trimmed.is_empty() {
-            sqlx::query("UPDATE users SET gender = $2 WHERE id = $1")
-                .bind(auth.user_id)
-                .bind(trimmed)
-                .execute(&state.db)
-                .await?;
-            state.hot_cache.invalidate_feeds();
-            state.hot_cache.invalidate_confessions();
-        }
-    }
+    let gender = req
+        .gender
+        .as_deref()
+        .map(str::trim)
+        .filter(|g| !g.is_empty());
 
     sqlx::query(
         r#"
         UPDATE users
-        SET interests = $2,
+        SET gender = COALESCE($2, gender),
+            interests = $3,
             updated_at = NOW()
         WHERE id = $1
         "#,
     )
     .bind(auth.user_id)
+    .bind(gender)
     .bind(&interests)
     .execute(&state.db)
     .await?;
+
+    if gender.is_some() {
+        state.hot_cache.invalidate_feeds();
+        state.hot_cache.invalidate_confessions();
+    }
 
     let profile = fetch_user_profile(&state.db, auth.user_id).await?;
     Ok(Json(profile))
@@ -485,7 +541,6 @@ async fn patch_my_about(
 #[derive(Debug, Deserialize)]
 struct PatchPrivacyRequest {
     visibility_mode: String,
-    mutual_reveal_enabled: bool,
     anonymous_confession_mode: bool,
 }
 
@@ -508,15 +563,13 @@ async fn patch_my_privacy(
         r#"
         UPDATE users
         SET visibility_mode = $2,
-            mutual_reveal_enabled = $3,
-            anonymous_confession_mode = $4,
+            anonymous_confession_mode = $3,
             updated_at = NOW()
         WHERE id = $1
         "#,
     )
     .bind(auth.user_id)
     .bind(vis)
-    .bind(req.mutual_reveal_enabled)
     .bind(req.anonymous_confession_mode)
     .execute(&state.db)
     .await?;
@@ -800,5 +853,30 @@ mod tests {
         assert_eq!(val["items"][1]["guesses_count"], 5);
         assert!(val["items"][1].get("title").is_none());
         assert!(val["items"][1].get("image_url").is_none());
+    }
+
+    #[test]
+    fn optional_second_prompt_normalizes_and_validates() {
+        assert_eq!(normalize_optional_prompt(None, None).unwrap(), (None, None));
+        assert_eq!(
+            normalize_optional_prompt(Some("  ".to_string()), Some("".to_string())).unwrap(),
+            (None, None)
+        );
+        assert_eq!(
+            normalize_optional_prompt(
+                Some("  Ideal weekend on campus ".to_string()),
+                Some(" Filter coffee at FC ".to_string()),
+            )
+            .unwrap(),
+            (
+                Some("Ideal weekend on campus".to_string()),
+                Some("Filter coffee at FC".to_string()),
+            )
+        );
+        assert!(normalize_optional_prompt(None, Some("Answer only".to_string())).is_err());
+        assert!(normalize_optional_prompt(Some("Label only".to_string()), None).is_err());
+        assert!(
+            normalize_optional_prompt(Some("Label".to_string()), Some("x".repeat(111))).is_err()
+        );
     }
 }

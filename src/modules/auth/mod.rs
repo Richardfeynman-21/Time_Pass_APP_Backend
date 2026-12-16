@@ -125,7 +125,6 @@ async fn start_google_oauth(
         ("code_challenge", code_challenge.as_str()),
         ("code_challenge_method", "S256"),
         ("access_type", "offline"),
-        ("include_granted_scopes", "true"),
         ("prompt", "select_account consent"),
     ];
     if !state.config.google_hd_hint.is_empty() {
@@ -352,13 +351,6 @@ async fn complete_google_oauth(
         .and_then(|v| v.as_str())
         .ok_or_else(|| "Google did not return an access_token.".to_string())?;
     let id_token = token_json.get("id_token").and_then(|v| v.as_str());
-    let granted_scopes: Vec<String> = token_json
-        .get("scope")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .split_whitespace()
-        .map(ToString::to_string)
-        .collect();
 
     let mut claims = Value::Null;
     if let Some(idt) = id_token {
@@ -440,6 +432,26 @@ async fn complete_google_oauth(
         ));
     }
 
+    let blocked_reason: Option<String> = sqlx::query_scalar(
+        "SELECT reason FROM blocked_emails WHERE LOWER(email) = LOWER($1)",
+    )
+    .bind(&email)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| format!("Failed to check account eligibility: {e}"))?;
+
+    if let Some(reason) = blocked_reason {
+        let detail = if reason.trim().is_empty() {
+            "This email address has been blocked from accessing Trashly.".to_string()
+        } else {
+            format!(
+                "This email address has been blocked from accessing Trashly: {}",
+                reason.trim()
+            )
+        };
+        return Err(detail);
+    }
+
     let batch_suffix = extract_nitw_batch(local_part)
         .unwrap_or_else(|| "Verified Student".to_string());
     let domain_label = format!("@{allowed_domain} · {batch_suffix}");
@@ -453,9 +465,9 @@ async fn complete_google_oauth(
         r#"
         INSERT INTO users (
             google_sub, email, real_name, roll_no, mode, is_nitw_student,
-            domain_label, cohort_badge, gender, granted_scopes, campus_tag
+            domain_label, cohort_badge, gender, campus_tag
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'NITW')
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'NITW')
         ON CONFLICT (email) DO UPDATE SET
             google_sub = COALESCE(EXCLUDED.google_sub, users.google_sub),
             real_name = CASE WHEN EXCLUDED.real_name <> '' THEN EXCLUDED.real_name ELSE users.real_name END,
@@ -465,14 +477,14 @@ async fn complete_google_oauth(
             domain_label = EXCLUDED.domain_label,
             cohort_badge = EXCLUDED.cohort_badge,
             gender = COALESCE(EXCLUDED.gender, users.gender),
-            granted_scopes = EXCLUDED.granted_scopes,
             last_active_at = NOW(),
             updated_at = NOW()
         RETURNING id, email, real_name, roll_no, mode, is_nitw_student, domain_label, cohort_badge,
-                  gender, granted_scopes, handle,
+                  gender, handle,
                   campus_tag, bio, avatar_emoji, active_deck_id, lead_prompt_label,
-                  lead_prompt_answer, vibe_chips, show_deck_in_connect, interests,
-                  visibility_mode, mutual_reveal_enabled,
+                  lead_prompt_answer, second_prompt_label, second_prompt_answer,
+                  vibe_chips, show_deck_in_connect, interests,
+                  visibility_mode,
                   anonymous_confession_mode, notif_matches, notif_messages,
                   notif_confessions, created_at
         "#,
@@ -486,7 +498,6 @@ async fn complete_google_oauth(
     .bind(&domain_label)
     .bind(&cohort_badge)
     .bind(gender_val)
-    .bind(&granted_scopes)
     .fetch_one(&state.db)
     .await
     .map_err(|e| format!("Failed to persist user account: {e}"))?;
@@ -522,6 +533,22 @@ async fn complete_google_oauth(
             }),
         )
         .await;
+    }
+
+    let suspension: Option<(bool, Option<String>)> = sqlx::query_as(
+        "SELECT (is_suspended AND (suspended_until IS NULL OR suspended_until > NOW())), suspension_reason FROM users WHERE id = $1",
+    )
+    .bind(user.id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| format!("Failed to verify account suspension status: {e}"))?;
+
+    if let Some((true, reason)) = suspension {
+        let detail = match reason.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(r) => format!("Your account has been suspended: {r}"),
+            None => "Your account has been suspended.".to_string(),
+        };
+        return Err(detail);
     }
 
     let access_token = mint_access_token(&state.config, user.id)
@@ -602,10 +629,11 @@ async fn get_me(auth: AuthUser, State(state): State<AppState>) -> AppResult<Json
     let mut user: UserRow = sqlx::query_as(
         r#"
         SELECT id, email, real_name, roll_no, mode, is_nitw_student, domain_label, cohort_badge,
-               gender, granted_scopes, handle,
+               gender, handle,
                campus_tag, bio, avatar_emoji, active_deck_id, lead_prompt_label,
-               lead_prompt_answer, vibe_chips, show_deck_in_connect, interests,
-               visibility_mode, mutual_reveal_enabled,
+               lead_prompt_answer, second_prompt_label, second_prompt_answer,
+               vibe_chips, show_deck_in_connect, interests,
+               visibility_mode,
                anonymous_confession_mode, notif_matches, notif_messages,
                notif_confessions, created_at
         FROM users WHERE id = $1
@@ -727,6 +755,49 @@ async fn refresh_tokens(
             .await?;
         tx.commit().await?;
         return Err(AppError::Unauthorized("Refresh token has expired.".to_string()));
+    }
+
+    let account_status: Option<(bool, Option<String>, bool)> = sqlx::query_as(
+        r#"
+        SELECT
+            (u.is_suspended AND (u.suspended_until IS NULL OR u.suspended_until > NOW())),
+            u.suspension_reason,
+            EXISTS(SELECT 1 FROM blocked_emails be WHERE LOWER(be.email) = LOWER(u.email))
+        FROM users u
+        WHERE u.id = $1
+        "#,
+    )
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    match account_status {
+        None => {
+            return Err(AppError::Unauthorized("Account no longer exists.".to_string()));
+        }
+        Some((_, _, true)) => {
+            sqlx::query("UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL")
+                .bind(user_id)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            return Err(AppError::Forbidden(
+                "This email address has been blocked from accessing Trashly.".to_string(),
+            ));
+        }
+        Some((true, reason, false)) => {
+            sqlx::query("UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL")
+                .bind(user_id)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            let msg = match reason.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(r) => format!("Your account has been suspended: {r}"),
+                None => "Your account has been suspended.".to_string(),
+            };
+            return Err(AppError::Forbidden(msg));
+        }
+        Some((false, _, false)) => {}
     }
 
     sqlx::query("UPDATE refresh_tokens SET revoked_at = NOW() WHERE id = $1")

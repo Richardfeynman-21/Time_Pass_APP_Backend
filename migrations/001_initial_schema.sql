@@ -1,8 +1,36 @@
--- Trashly PostgreSQL 18 Initial Schema
+-- Trashly PostgreSQL 18 Unified Initial Schema
 -- Extensions
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
--- 1. Users & Profiles
+-- 1. Administrators & Rotating Refresh Tokens
+CREATE TABLE admins (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    email TEXT UNIQUE NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'admin' CHECK (role IN ('super_admin', 'admin')),
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    last_login_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX idx_admins_email_lower ON admins (LOWER(email));
+
+CREATE TABLE admin_refresh_tokens (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    admin_id UUID NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
+    token_hash TEXT UNIQUE NOT NULL,
+    family_id UUID NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    revoked_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_admin_refresh_tokens_admin ON admin_refresh_tokens (admin_id);
+CREATE INDEX idx_admin_refresh_tokens_expires ON admin_refresh_tokens (expires_at);
+
+-- 2. Users & Profiles
 CREATE TABLE users (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     google_sub TEXT UNIQUE,
@@ -14,7 +42,6 @@ CREATE TABLE users (
     domain_label TEXT NOT NULL DEFAULT '@student.nitw.ac.in',
     cohort_badge TEXT NOT NULL DEFAULT 'Permanently locked',
     gender TEXT DEFAULT NULL,
-    granted_scopes TEXT[] NOT NULL DEFAULT '{}',
     handle TEXT,
     campus_tag TEXT NOT NULL DEFAULT 'NITW',
     bio TEXT NOT NULL DEFAULT '',
@@ -22,17 +49,23 @@ CREATE TABLE users (
     active_deck_id TEXT DEFAULT NULL,
     lead_prompt_label TEXT DEFAULT NULL,
     lead_prompt_answer TEXT DEFAULT NULL,
+    second_prompt_label TEXT DEFAULT NULL,
+    second_prompt_answer TEXT DEFAULT NULL,
     vibe_chips TEXT[] DEFAULT NULL,
     show_deck_in_connect BOOLEAN DEFAULT NULL,
     interests TEXT[] DEFAULT NULL,
     visibility_mode TEXT NOT NULL DEFAULT 'campusOnly'
         CHECK (visibility_mode IN ('campusOnly', 'matchesOnly')),
-    mutual_reveal_enabled BOOLEAN NOT NULL DEFAULT TRUE,
     anonymous_confession_mode BOOLEAN NOT NULL DEFAULT TRUE,
     notif_matches BOOLEAN NOT NULL DEFAULT TRUE,
     notif_messages BOOLEAN NOT NULL DEFAULT TRUE,
     notif_confessions BOOLEAN NOT NULL DEFAULT TRUE,
     recent_searches TEXT[] NOT NULL DEFAULT '{}',
+    is_suspended BOOLEAN NOT NULL DEFAULT FALSE,
+    suspended_at TIMESTAMPTZ,
+    suspended_until TIMESTAMPTZ,
+    suspension_reason TEXT,
+    suspended_by_admin_id UUID REFERENCES admins(id) ON DELETE SET NULL,
     last_active_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -40,8 +73,24 @@ CREATE TABLE users (
 
 CREATE UNIQUE INDEX idx_users_handle_lower ON users (LOWER(handle)) WHERE handle IS NOT NULL;
 CREATE INDEX idx_users_connect_active ON users (show_deck_in_connect, visibility_mode, updated_at DESC);
+CREATE INDEX idx_users_pending_gender ON users (created_at DESC, id DESC)
+    WHERE gender IS NULL OR BTRIM(gender) = '';
+CREATE INDEX idx_users_suspended ON users (suspended_at DESC, id DESC)
+    WHERE is_suspended = TRUE;
 
--- 3. Rotating Refresh Tokens
+-- 3. Blocked Emails (Prevents login / OAuth registration)
+CREATE TABLE blocked_emails (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    email TEXT NOT NULL,
+    user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    blocked_by_admin_id UUID REFERENCES admins(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX idx_blocked_emails_lower ON blocked_emails (LOWER(email));
+
+-- 4. Rotating Refresh Tokens & Idempotency Keys
 CREATE TABLE refresh_tokens (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -55,7 +104,21 @@ CREATE TABLE refresh_tokens (
 CREATE INDEX idx_refresh_tokens_user ON refresh_tokens (user_id);
 CREATE INDEX idx_refresh_tokens_expires ON refresh_tokens (expires_at);
 
--- 4. User Devices (FCM / APNs)
+CREATE TABLE idempotency_keys (
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    scope TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    request_hash TEXT NOT NULL,
+    status_code SMALLINT NOT NULL,
+    response_body JSONB NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL DEFAULT NOW() + INTERVAL '24 hours',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (user_id, scope, idempotency_key)
+);
+
+CREATE INDEX idx_idempotency_keys_expires ON idempotency_keys (expires_at);
+
+-- 5. User Devices (FCM / APNs)
 CREATE TABLE user_devices (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -90,9 +153,10 @@ CREATE INDEX idx_notification_jobs_dedupe ON notification_jobs (dedupe_key, crea
 -- 7. Media Assets (Cloudflare R2 / S3)
 CREATE TABLE media_assets (
     id TEXT PRIMARY KEY,
-    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    user_id UUID REFERENCES users(id) ON DELETE CASCADE,
+    admin_id UUID REFERENCES admins(id) ON DELETE SET NULL,
     purpose TEXT NOT NULL CHECK (purpose IN (
-        'post_image', 'chat_image', 'post_video', 'chat_video', 'whisper_audio'
+        'post_image', 'chat_image', 'post_video', 'chat_video', 'whisper_audio', 'campus_event_image'
     )),
     r2_key TEXT UNIQUE NOT NULL,
     public_url TEXT NOT NULL,
@@ -102,7 +166,8 @@ CREATE TABLE media_assets (
     voice_mask TEXT,
     waveform_bars DOUBLE PRECISION[],
     attached_at TIMESTAMPTZ,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CHECK (user_id IS NOT NULL OR admin_id IS NOT NULL)
 );
 
 CREATE INDEX idx_media_assets_quota ON media_assets (user_id, purpose, created_at DESC);
@@ -299,31 +364,22 @@ CREATE TABLE saved_opportunities (
     PRIMARY KEY (opportunity_id, user_id)
 );
 
--- 10. Campus Connect (Swipes & Waves)
+-- 11. Campus Connect (Swipes)
 CREATE TABLE connect_swipes (
     swiper_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     target_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    action TEXT NOT NULL CHECK (action IN ('pass', 'like', 'hide')),
+    action TEXT NOT NULL CHECK (action IN ('pass', 'like', 'hide', 'decline')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (swiper_id, target_id)
 );
 
-CREATE INDEX idx_connect_swipes_target_like ON connect_swipes (target_id, action) WHERE action = 'like';
-
-CREATE TABLE connect_waves (
-    sender_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    target_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (sender_id, target_id)
-);
+CREATE INDEX idx_connect_swipes_target_like ON connect_swipes (target_id, created_at DESC) WHERE action = 'like';
 
 -- 12. Direct Conversations, Messages & Moderation Reports
 CREATE TABLE conversations (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_low_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     user_high_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    user_low_revealed BOOLEAN NOT NULL DEFAULT FALSE,
-    user_high_revealed BOOLEAN NOT NULL DEFAULT FALSE,
     user_low_muted BOOLEAN NOT NULL DEFAULT FALSE,
     user_high_muted BOOLEAN NOT NULL DEFAULT FALSE,
     user_low_deleted BOOLEAN NOT NULL DEFAULT FALSE,
@@ -369,6 +425,10 @@ CREATE TABLE moderation_reports (
     message_id UUID REFERENCES messages(id) ON DELETE SET NULL,
     reason TEXT NOT NULL,
     details TEXT,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'resolved', 'dismissed')),
+    resolved_by_admin_id UUID REFERENCES admins(id) ON DELETE SET NULL,
+    resolution_note TEXT,
+    resolved_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -376,8 +436,10 @@ CREATE UNIQUE INDEX idx_moderation_reports_post_user_unique
     ON moderation_reports (target_type, target_id, reporter_id)
     WHERE target_type IN ('post', 'user');
 CREATE INDEX idx_moderation_reports_target ON moderation_reports (target_type, target_id);
+CREATE INDEX idx_moderation_reports_status_created
+    ON moderation_reports (status, created_at DESC, id DESC);
 
--- 13. Support Feedback Tickets
+-- 13. Support Feedback Tickets & Admin Audit Logs
 CREATE TABLE support_tickets (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     ticket_code TEXT UNIQUE NOT NULL,
@@ -386,6 +448,18 @@ CREATE TABLE support_tickets (
     status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'in_progress', 'resolved')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE TABLE admin_audit_logs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    admin_id UUID REFERENCES admins(id) ON DELETE SET NULL,
+    action TEXT NOT NULL,
+    target_type TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_admin_audit_logs_created ON admin_audit_logs (created_at DESC, id DESC);
 
 -- 14. Seed Official Campus Hub Starter Data
 INSERT INTO campus_events (

@@ -3,9 +3,10 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::{FromRow, PgPool};
+use sqlx::{FromRow, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
@@ -18,7 +19,7 @@ use crate::{
     pagination::clamp_limit,
     realtime::events::ServerEvent,
     state::AppState,
-    utils::{compute_initials, format_at_handle},
+    utils::{compute_initials, format_at_handle, format_time_ago},
 };
 
 pub fn router() -> Router<AppState> {
@@ -26,10 +27,12 @@ pub fn router() -> Router<AppState> {
         .route("/connect/deck", get(get_deck))
         .route("/connect/pulse", get(get_pulse))
         .route("/connect/sparks", get(get_sparks))
+        .route("/connect/requests", get(get_requests))
+        .route("/connect/requests/{request_id}/accept", post(accept_request))
+        .route("/connect/requests/{request_id}/decline", post(decline_request))
         .route("/connect/deck/reset", post(reset_deck))
         .route("/connect/deck-presets", get(get_deck_presets))
         .route("/connect/profiles/{profile_id}/pass", post(pass_profile))
-        .route("/connect/profiles/{profile_id}/wave", post(wave_profile))
         .route("/connect/profiles/{profile_id}/like", post(like_profile))
         .route("/connect/profiles/{profile_id}/hide", post(hide_profile))
         .route("/connect/profiles/{profile_id}/report", post(report_profile))
@@ -65,6 +68,8 @@ struct CandidateRow {
     is_nitw_student: bool,
     lead_prompt_label: Option<String>,
     lead_prompt_answer: Option<String>,
+    second_prompt_label: Option<String>,
+    second_prompt_answer: Option<String>,
     bio: String,
     vibe_chips: Option<Vec<String>>,
     interests: Option<Vec<String>>,
@@ -85,7 +90,6 @@ fn default_verified_students() -> String {
 #[derive(Debug, Serialize)]
 struct DeckResponse {
     profiles: Vec<ConnectProfileDto>,
-    waved_ids: Vec<Uuid>,
 }
 
 async fn get_deck(
@@ -93,31 +97,55 @@ async fn get_deck(
     State(state): State<AppState>,
     Query(q): Query<DeckQuery>,
 ) -> AppResult<Json<DeckResponse>> {
+    let caller_is_nitw = fetch_caller_connect_flags(
+        &state.db,
+        auth.user_id,
+        "Create your Match Deck before viewing other profiles.",
+    )
+    .await?;
     let limit = clamp_limit(q.limit, 20, 50);
-    let profiles = fetch_candidate_profiles(&state.db, auth.user_id, &q.filter, limit).await?;
-    let waved_ids: Vec<Uuid> =
-        sqlx::query_scalar("SELECT target_id FROM connect_waves WHERE sender_id = $1")
-            .bind(auth.user_id)
-            .fetch_all(&state.db)
+    let profiles =
+        fetch_candidate_profiles(&state.db, auth.user_id, caller_is_nitw, &q.filter, limit)
             .await?;
 
-    Ok(Json(DeckResponse {
-        profiles,
-        waved_ids,
-    }))
+    Ok(Json(DeckResponse { profiles }))
+}
+
+async fn fetch_caller_connect_flags(
+    db: &PgPool,
+    caller_id: Uuid,
+    deck_required_msg: &str,
+) -> AppResult<bool> {
+    let (caller_is_nitw, has_deck): (bool, bool) = sqlx::query_as(
+        r#"
+        SELECT
+            is_nitw_student,
+            (
+                COALESCE(TRIM(active_deck_id), '') <> ''
+                OR COALESCE(TRIM(lead_prompt_answer), '') <> ''
+                OR COALESCE(array_length(vibe_chips, 1), 0) > 0
+            )
+        FROM users
+        WHERE id = $1
+        "#,
+    )
+    .bind(caller_id)
+    .fetch_one(db)
+    .await?;
+
+    if !has_deck {
+        return Err(AppError::DeckRequired(deck_required_msg.to_string()));
+    }
+    Ok(caller_is_nitw)
 }
 
 async fn fetch_candidate_profiles(
     db: &PgPool,
     caller_id: Uuid,
+    caller_is_nitw: bool,
     filter: &str,
     limit: i64,
 ) -> AppResult<Vec<ConnectProfileDto>> {
-    let caller_is_nitw: bool =
-        sqlx::query_scalar("SELECT is_nitw_student FROM users WHERE id = $1")
-            .bind(caller_id)
-            .fetch_one(db)
-            .await?;
 
     // CRITICAL: Never select or expose whether candidate has already liked caller!
     let rows: Vec<CandidateRow> = sqlx::query_as(
@@ -125,6 +153,7 @@ async fn fetch_candidate_profiles(
         SELECT
             u.id, u.avatar_emoji, u.handle, u.gender,
             u.is_nitw_student, u.lead_prompt_label, u.lead_prompt_answer,
+            u.second_prompt_label, u.second_prompt_answer,
             u.bio, u.vibe_chips, u.interests, u.active_deck_id
         FROM users u
         WHERE u.id <> $1
@@ -132,6 +161,11 @@ async fn fetch_candidate_profiles(
           AND COALESCE(u.show_deck_in_connect, FALSE) = TRUE
           AND COALESCE(TRIM(u.lead_prompt_answer), '') <> ''
           AND u.visibility_mode <> 'matchesOnly'
+          AND NOT (u.is_suspended AND (u.suspended_until IS NULL OR u.suspended_until > NOW()))
+          AND NOT EXISTS (
+              SELECT 1 FROM blocked_emails be
+              WHERE LOWER(be.email) = LOWER(u.email)
+          )
           AND $2 = TRUE
           AND NOT EXISTS (
               SELECT 1 FROM connect_swipes cs
@@ -155,7 +189,7 @@ async fn fetch_candidate_profiles(
     .fetch_all(db)
     .await?;
 
-    let mut profiles: Vec<ConnectProfileDto> = rows
+    let profiles: Vec<ConnectProfileDto> = rows
         .into_iter()
         .map(map_candidate_to_profile)
         .filter(|p| {
@@ -165,10 +199,6 @@ async fn fetch_candidate_profiles(
         })
         .take(limit as usize)
         .collect();
-
-    if profiles.len() > limit as usize {
-        profiles.truncate(limit as usize);
-    }
 
     Ok(profiles)
 }
@@ -197,8 +227,17 @@ fn map_candidate_to_profile(c: CandidateRow) -> ConnectProfileDto {
     let active_deck_id = c.active_deck_id.as_deref().unwrap_or("");
     let lead_prompt_label = c.lead_prompt_label.unwrap_or_default();
     let lead_prompt_answer = c.lead_prompt_answer.unwrap_or_default();
+    let second_prompt_label = c.second_prompt_label.unwrap_or_default();
+    let second_prompt_answer = c.second_prompt_answer.unwrap_or_default();
     let vibe_chips = c.vibe_chips.unwrap_or_default();
     let interests = c.interests.unwrap_or_default();
+    let deck_icon = match active_deck_id {
+        "coffee-cinema" => "movie",
+        "midnight-coders" => "night",
+        "indie-acoustic" => "music",
+        "trail-runners" => "explore",
+        _ => "cafe",
+    };
 
     let mut prompts = Vec::new();
     if !lead_prompt_answer.trim().is_empty() {
@@ -209,14 +248,20 @@ fn map_candidate_to_profile(c: CandidateRow) -> ConnectProfileDto {
                 lead_prompt_label
             },
             answer: lead_prompt_answer,
-            icon: match active_deck_id {
-                "coffee-cinema" => "movie",
-                "midnight-coders" => "night",
-                "indie-acoustic" => "music",
-                "trail-runners" => "explore",
-                _ => "cafe",
-            },
+            icon: deck_icon,
             tone: "blue",
+        });
+    }
+    if !second_prompt_answer.trim().is_empty() {
+        prompts.push(ConnectPromptDto {
+            label: if second_prompt_label.trim().is_empty() {
+                "More about me".to_string()
+            } else {
+                second_prompt_label
+            },
+            answer: second_prompt_answer,
+            icon: deck_icon,
+            tone: "orange",
         });
     }
     if !c.bio.trim().is_empty() {
@@ -345,7 +390,7 @@ async fn get_sparks(auth: AuthUser, State(state): State<AppState>) -> AppResult<
     .fetch_all(&state.db)
     .await?;
 
-    let mut sparks: Vec<SparkDto> = match_rows
+    let sparks: Vec<SparkDto> = match_rows
         .into_iter()
         .map(|r| {
             let h = format_at_handle(r.peer_handle.as_deref());
@@ -361,43 +406,248 @@ async fn get_sparks(auth: AuthUser, State(state): State<AppState>) -> AppResult<
         })
         .collect();
 
-    // Include incoming waves from users not yet matched/hidden/reported
-    let wave_rows: Vec<(Uuid, Option<String>, String)> = sqlx::query_as(
+    Ok(Json(SparksResponse { sparks }))
+}
+
+#[derive(Debug, FromRow)]
+struct RequestRow {
+    id: Uuid,
+    avatar_emoji: String,
+    handle: Option<String>,
+    gender: Option<String>,
+    is_nitw_student: bool,
+    lead_prompt_label: Option<String>,
+    lead_prompt_answer: Option<String>,
+    second_prompt_label: Option<String>,
+    second_prompt_answer: Option<String>,
+    bio: String,
+    vibe_chips: Option<Vec<String>>,
+    interests: Option<Vec<String>>,
+    active_deck_id: Option<String>,
+    requested_at: DateTime<Utc>,
+}
+
+impl From<RequestRow> for CandidateRow {
+    fn from(r: RequestRow) -> Self {
+        Self {
+            id: r.id,
+            avatar_emoji: r.avatar_emoji,
+            handle: r.handle,
+            gender: r.gender,
+            is_nitw_student: r.is_nitw_student,
+            lead_prompt_label: r.lead_prompt_label,
+            lead_prompt_answer: r.lead_prompt_answer,
+            second_prompt_label: r.second_prompt_label,
+            second_prompt_answer: r.second_prompt_answer,
+            bio: r.bio,
+            vibe_chips: r.vibe_chips,
+            interests: r.interests,
+            active_deck_id: r.active_deck_id,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct ConnectRequestDto {
+    id: Uuid,
+    profile: ConnectProfileDto,
+    requested_at_label: String,
+}
+
+#[derive(Debug, Serialize)]
+struct RequestsResponse {
+    requests: Vec<ConnectRequestDto>,
+}
+
+async fn get_requests(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> AppResult<Json<RequestsResponse>> {
+    ensure_caller_has_deck(
+        &state.db,
+        auth.user_id,
+        "Create your Match Deck before viewing Connect requests.",
+    )
+    .await?;
+
+    let rows: Vec<RequestRow> = sqlx::query_as(
         r#"
-        SELECT u.id, u.handle, u.avatar_emoji
-        FROM connect_waves cw
-        JOIN users u ON u.id = cw.sender_id
-        WHERE cw.target_id = $1
+        SELECT
+            u.id, u.avatar_emoji, u.handle, u.gender,
+            u.is_nitw_student, u.lead_prompt_label, u.lead_prompt_answer,
+            u.second_prompt_label, u.second_prompt_answer,
+            u.bio, u.vibe_chips, u.interests, u.active_deck_id,
+            cs.created_at AS requested_at
+        FROM connect_swipes cs
+        JOIN users u ON u.id = cs.swiper_id
+        WHERE cs.target_id = $1
+          AND cs.action = 'like'
+          AND u.handle IS NOT NULL
+          AND NOT (u.is_suspended AND (u.suspended_until IS NULL OR u.suspended_until > NOW()))
           AND NOT EXISTS (
-              SELECT 1 FROM conversations c
-              WHERE c.user_low_id = LEAST($1, u.id) AND c.user_high_id = GREATEST($1, u.id)
+              SELECT 1 FROM blocked_emails be
+              WHERE LOWER(be.email) = LOWER(u.email)
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM connect_swipes cs_self
+              WHERE cs_self.swiper_id = $1
+                AND cs_self.target_id = u.id
+                AND cs_self.action IN ('like', 'hide', 'decline')
           )
           AND NOT EXISTS (
               SELECT 1 FROM moderation_reports mr
               WHERE mr.target_type = 'user' AND mr.reporter_id = $1 AND mr.target_id = u.id
           )
-        ORDER BY cw.created_at DESC
-        LIMIT 6
+          AND NOT EXISTS (
+              SELECT 1 FROM conversations c
+              WHERE c.user_low_id = LEAST($1, u.id) AND c.user_high_id = GREATEST($1, u.id)
+          )
+        ORDER BY cs.created_at DESC, u.id DESC
+        LIMIT 50
         "#,
     )
     .bind(auth.user_id)
     .fetch_all(&state.db)
     .await?;
 
-    for (uid, handle, emoji) in wave_rows {
-        let h = format_at_handle(handle.as_deref());
-        let initials = compute_initials(&h);
-        sparks.push(SparkDto {
-            profile_id: uid,
-            handle: h,
-            initials,
-            emoji,
-            ring_colors: ["#F59E0B", "#EC4899"],
-            conversation_id: None,
-        });
-    }
+    let requests = rows
+        .into_iter()
+        .map(|row| {
+            let requested_at_label = format_time_ago(row.requested_at);
+            let id = row.id;
+            let profile = map_candidate_to_profile(row.into());
+            ConnectRequestDto {
+                id,
+                profile,
+                requested_at_label,
+            }
+        })
+        .collect();
 
-    Ok(Json(SparksResponse { sparks }))
+    Ok(Json(RequestsResponse { requests }))
+}
+
+async fn accept_request(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(request_id): Path<Uuid>,
+) -> AppResult<Json<LikeResponse>> {
+    if auth.user_id == request_id {
+        return Err(AppError::validation("Cannot target your own profile."));
+    }
+    ensure_caller_has_deck(
+        &state.db,
+        auth.user_id,
+        "Create your Match Deck before accepting Connect requests.",
+    )
+    .await?;
+
+    let mut tx = state.db.begin().await?;
+    ensure_pending_connect_request(&mut tx, auth.user_id, request_id).await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO connect_swipes (swiper_id, target_id, action)
+        VALUES ($1, $2, 'like')
+        ON CONFLICT (swiper_id, target_id) DO UPDATE SET action = 'like', created_at = NOW()
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(request_id)
+    .execute(&mut *tx)
+    .await?;
+
+    let conv_id = create_match_conversation(&mut tx, auth.user_id, request_id).await?;
+    tx.commit().await?;
+
+    let caller_conv = notify_mutual_match(&state, auth.user_id, request_id, conv_id).await?;
+    Ok(Json(LikeResponse {
+        is_mutual_match: true,
+        conversation: Some(caller_conv),
+    }))
+}
+
+async fn decline_request(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(request_id): Path<Uuid>,
+) -> AppResult<Json<OkResponse>> {
+    if auth.user_id == request_id {
+        return Err(AppError::validation("Cannot target your own profile."));
+    }
+    ensure_caller_has_deck(
+        &state.db,
+        auth.user_id,
+        "Create your Match Deck before declining Connect requests.",
+    )
+    .await?;
+
+    let mut tx = state.db.begin().await?;
+    ensure_pending_connect_request(&mut tx, auth.user_id, request_id).await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO connect_swipes (swiper_id, target_id, action)
+        VALUES ($1, $2, 'decline')
+        ON CONFLICT (swiper_id, target_id) DO UPDATE SET action = 'decline', created_at = NOW()
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(request_id)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    Ok(Json(OkResponse { ok: true }))
+}
+
+async fn ensure_pending_connect_request(
+    tx: &mut Transaction<'_, Postgres>,
+    caller_id: Uuid,
+    requester_id: Uuid,
+) -> AppResult<()> {
+    let pending: bool = sqlx::query_scalar(
+        r#"
+        SELECT EXISTS(
+            SELECT 1
+            FROM connect_swipes cs
+            JOIN users u ON u.id = cs.swiper_id
+            WHERE cs.swiper_id = $2
+              AND cs.target_id = $1
+              AND cs.action = 'like'
+              AND u.handle IS NOT NULL
+              AND NOT (u.is_suspended AND (u.suspended_until IS NULL OR u.suspended_until > NOW()))
+              AND NOT EXISTS (
+                  SELECT 1 FROM blocked_emails be
+                  WHERE LOWER(be.email) = LOWER(u.email)
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM connect_swipes cs_self
+                  WHERE cs_self.swiper_id = $1
+                    AND cs_self.target_id = $2
+                    AND cs_self.action IN ('like', 'hide', 'decline')
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM moderation_reports mr
+                  WHERE mr.target_type = 'user' AND mr.reporter_id = $1 AND mr.target_id = $2
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM conversations c
+                  WHERE c.user_low_id = LEAST($1, $2) AND c.user_high_id = GREATEST($1, $2)
+              )
+        )
+        "#,
+    )
+    .bind(caller_id)
+    .bind(requester_id)
+    .fetch_one(&mut **tx)
+    .await?;
+
+    if !pending {
+        return Err(AppError::NotFound("Connect request not found.".to_string()));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Serialize)]
@@ -424,54 +674,6 @@ async fn pass_profile(
     .await?;
 
     Ok(Json(OkResponse { ok: true }))
-}
-
-#[derive(Debug, Serialize)]
-struct WaveResponse {
-    waved: bool,
-}
-
-async fn wave_profile(
-    auth: AuthUser,
-    State(state): State<AppState>,
-    Path(profile_id): Path<Uuid>,
-) -> AppResult<Json<WaveResponse>> {
-    ensure_target_exists(&state.db, auth.user_id, profile_id).await?;
-    sqlx::query(
-        "INSERT INTO connect_waves (sender_id, target_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-    )
-    .bind(auth.user_id)
-    .bind(profile_id)
-    .execute(&state.db)
-    .await?;
-
-    let sender_handle: Option<String> = sqlx::query_scalar("SELECT handle FROM users WHERE id = $1")
-        .bind(auth.user_id)
-        .fetch_optional(&state.db)
-        .await?
-        .flatten();
-
-    let _ = enqueue_fcm_push(
-        &state.db,
-        &state.notif_notify,
-        FcmPushRequest {
-            recipient_user_id: profile_id,
-            category: "connect_wave".to_string(),
-            channel_id: "matches".to_string(),
-            title: "Someone waved at you!".to_string(),
-            body: format!(
-                "{} sent you a wave on Campus Connect.",
-                format_at_handle(sender_handle.as_deref())
-            ),
-            route: "/connect".to_string(),
-            entity_id: Some(auth.user_id.to_string()),
-            chat_id: None,
-            run_at: None,
-        },
-    )
-    .await;
-
-    Ok(Json(WaveResponse { waved: true }))
 }
 
 #[derive(Debug, Serialize)]
@@ -517,10 +719,26 @@ async fn like_profile(
         }));
     }
 
-    let (low, high) = if auth.user_id < profile_id {
-        (auth.user_id, profile_id)
+    let conv_id = create_match_conversation(&mut tx, auth.user_id, profile_id).await?;
+    tx.commit().await?;
+
+    let caller_conv = notify_mutual_match(&state, auth.user_id, profile_id, conv_id).await?;
+
+    Ok(Json(LikeResponse {
+        is_mutual_match: true,
+        conversation: Some(caller_conv),
+    }))
+}
+
+async fn create_match_conversation(
+    tx: &mut Transaction<'_, Postgres>,
+    user_a: Uuid,
+    user_b: Uuid,
+) -> AppResult<Uuid> {
+    let (low, high) = if user_a < user_b {
+        (user_a, user_b)
     } else {
-        (profile_id, auth.user_id)
+        (user_b, user_a)
     };
 
     let conv_id: Uuid = sqlx::query_scalar(
@@ -536,20 +754,29 @@ async fn like_profile(
     )
     .bind(low)
     .bind(high)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
 
-    tx.commit().await?;
+    Ok(conv_id)
+}
 
-    let caller_conv = fetch_conversation_dto(&state.db, auth.user_id, conv_id).await?;
-    let peer_conv = fetch_conversation_dto(&state.db, profile_id, conv_id).await?;
+async fn notify_mutual_match(
+    state: &AppState,
+    caller_id: Uuid,
+    peer_id: Uuid,
+    conv_id: Uuid,
+) -> AppResult<ChatConversationDto> {
+    let (caller_conv, peer_conv) = tokio::try_join!(
+        fetch_conversation_dto(&state.db, caller_id, conv_id),
+        fetch_conversation_dto(&state.db, peer_id, conv_id),
+    )?;
 
     state.ws_hub.send_to_user(
-        profile_id,
+        peer_id,
         ServerEvent::new("connect.match.created", json!({ "conversation": peer_conv })),
     );
     state.ws_hub.send_to_user(
-        auth.user_id,
+        caller_id,
         ServerEvent::new("connect.match.created", json!({ "conversation": caller_conv })),
     );
 
@@ -557,7 +784,7 @@ async fn like_profile(
         &state.db,
         &state.notif_notify,
         FcmPushRequest {
-            recipient_user_id: profile_id,
+            recipient_user_id: peer_id,
             category: "mutual_match".to_string(),
             channel_id: "matches".to_string(),
             title: "It's a Mutual Match!".to_string(),
@@ -570,10 +797,7 @@ async fn like_profile(
     )
     .await;
 
-    Ok(Json(LikeResponse {
-        is_mutual_match: true,
-        conversation: Some(caller_conv),
-    }))
+    Ok(caller_conv)
 }
 
 #[derive(Debug, Serialize)]
@@ -671,6 +895,13 @@ async fn reset_deck(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> AppResult<Json<ResetDeckResponse>> {
+    let caller_is_nitw = fetch_caller_connect_flags(
+        &state.db,
+        auth.user_id,
+        "Create your Match Deck before viewing other profiles.",
+    )
+    .await?;
+
     sqlx::query(
         "DELETE FROM connect_swipes WHERE swiper_id = $1 AND action = 'pass'",
     )
@@ -678,8 +909,14 @@ async fn reset_deck(
     .execute(&state.db)
     .await?;
 
-    let profiles =
-        fetch_candidate_profiles(&state.db, auth.user_id, "verifiedStudents", 20).await?;
+    let profiles = fetch_candidate_profiles(
+        &state.db,
+        auth.user_id,
+        caller_is_nitw,
+        "verifiedStudents",
+        20,
+    )
+    .await?;
     Ok(Json(ResetDeckResponse { profiles }))
 }
 
@@ -785,6 +1022,15 @@ async fn get_deck_presets(_auth: AuthUser) -> AppResult<Json<DeckPresetsResponse
     }))
 }
 
+async fn ensure_caller_has_deck(
+    db: &PgPool,
+    caller_id: Uuid,
+    message: &str,
+) -> AppResult<()> {
+    fetch_caller_connect_flags(db, caller_id, message).await?;
+    Ok(())
+}
+
 async fn ensure_target_exists(db: &PgPool, caller_id: Uuid, target_id: Uuid) -> AppResult<()> {
     if caller_id == target_id {
         return Err(AppError::validation("Cannot target your own profile."));
@@ -797,4 +1043,57 @@ async fn ensure_target_exists(db: &PgPool, caller_id: Uuid, target_id: Uuid) -> 
         return Err(AppError::NotFound("Profile not found.".to_string()));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::response::IntoResponse;
+
+    #[test]
+    fn connect_request_dto_json_shape_matches_frontend_contract() {
+        let profile = map_candidate_to_profile(CandidateRow {
+            id: Uuid::nil(),
+            avatar_emoji: "🌙".to_string(),
+            handle: Some("midnight_owl".to_string()),
+            gender: Some("Female".to_string()),
+            is_nitw_student: true,
+            lead_prompt_label: Some("Where you will find me at 1 AM".to_string()),
+            lead_prompt_answer: Some("Library 3rd floor".to_string()),
+            second_prompt_label: Some("Ideal weekend on campus".to_string()),
+            second_prompt_answer: Some("Filter coffee at FC".to_string()),
+            bio: "Building Rust APIs".to_string(),
+            vibe_chips: Some(vec!["Night Owl".to_string()]),
+            interests: Some(vec!["Cinema".to_string()]),
+            active_deck_id: Some("midnight-coders".to_string()),
+        });
+
+        assert_eq!(profile.prompts.len(), 3);
+        assert_eq!(profile.prompts[1].label, "Ideal weekend on campus");
+        assert_eq!(profile.prompts[1].answer, "Filter coffee at FC");
+
+        let resp = RequestsResponse {
+            requests: vec![ConnectRequestDto {
+                id: profile.id,
+                profile,
+                requested_at_label: "5m ago".to_string(),
+            }],
+        };
+
+        let val = serde_json::to_value(&resp).unwrap();
+        assert_eq!(val["requests"][0]["id"], Uuid::nil().to_string());
+        assert_eq!(val["requests"][0]["requested_at_label"], "5m ago");
+        assert_eq!(val["requests"][0]["profile"]["handle"], "@midnight_owl");
+        assert_eq!(
+            val["requests"][0]["profile"]["verification_label"],
+            "Verified Student"
+        );
+    }
+
+    #[test]
+    fn deck_required_error_maps_to_403_deck_required_code() {
+        let resp = AppError::DeckRequired("Create your Match Deck first.".to_string())
+            .into_response();
+        assert_eq!(resp.status(), axum::http::StatusCode::FORBIDDEN);
+    }
 }

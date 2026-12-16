@@ -41,6 +41,9 @@ pub enum AppError {
     #[error("Forbidden: {0}")]
     Forbidden(String),
 
+    #[error("Deck required: {0}")]
+    DeckRequired(String),
+
     #[error("Not found: {0}")]
     NotFound(String),
 
@@ -97,6 +100,7 @@ impl IntoResponse for AppError {
             ),
             AppError::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, "UNAUTHORIZED", msg, None),
             AppError::Forbidden(msg) => (StatusCode::FORBIDDEN, "FORBIDDEN", msg, None),
+            AppError::DeckRequired(msg) => (StatusCode::FORBIDDEN, "DECK_REQUIRED", msg, None),
             AppError::NotFound(msg) => (StatusCode::NOT_FOUND, "NOT_FOUND", msg, None),
             AppError::RateLimited(msg) => {
                 (StatusCode::TOO_MANY_REQUESTS, "RATE_LIMITED", msg, None)

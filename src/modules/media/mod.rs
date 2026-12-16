@@ -507,7 +507,7 @@ async fn get_audio_stream_url(
     Ok(Json(AudioStreamResponse { stream_url }))
 }
 
-fn build_public_url(state: &AppState, r2_key: &str) -> String {
+pub fn build_public_url(state: &AppState, r2_key: &str) -> String {
     if !state.config.media_public_base_url.is_empty() {
         format!("{}/{}", state.config.media_public_base_url, r2_key)
     } else if !state.config.s3_endpoint_url.is_empty() {
@@ -758,7 +758,7 @@ fn parse_byte_range(header_val: &str, total: u64) -> Option<(u64, u64)> {
     }
 }
 
-fn resolve_server_base_url(state: &AppState, headers: &HeaderMap) -> String {
+pub fn resolve_server_base_url(state: &AppState, headers: &HeaderMap) -> String {
     if !state.config.public_base_url.is_empty() {
         return state.config.public_base_url.clone();
     }
@@ -803,7 +803,7 @@ pub fn resolve_local_media_path(base_dir: &str, object_key: &str) -> Option<Path
     Some(out)
 }
 
-async fn write_local_media_file(base_dir: &str, object_key: &str, bytes: &[u8]) -> AppResult<()> {
+pub async fn write_local_media_file(base_dir: &str, object_key: &str, bytes: &[u8]) -> AppResult<()> {
     let path = resolve_local_media_path(base_dir, object_key)
         .ok_or_else(|| AppError::Internal("Invalid local media path".to_string()))?;
 
@@ -853,7 +853,7 @@ pub fn spawn_media_object_cleanup(state: &AppState, object_keys: Vec<String>) {
     }
 }
 
-fn hmac_sha256(secret: &[u8], message: &[u8]) -> [u8; 32] {
+pub fn hmac_sha256(secret: &[u8], message: &[u8]) -> [u8; 32] {
     const BLOCK_SIZE: usize = 64;
     let mut key_block = [0u8; BLOCK_SIZE];
     if secret.len() > BLOCK_SIZE {
@@ -881,7 +881,7 @@ fn hmac_sha256(secret: &[u8], message: &[u8]) -> [u8; 32] {
     outer.finalize().into()
 }
 
-fn sign_local_upload(
+pub fn sign_local_upload(
     secret: &str,
     media_id: &str,
     exp: i64,

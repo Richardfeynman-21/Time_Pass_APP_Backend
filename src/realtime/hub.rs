@@ -61,4 +61,8 @@ impl WsHub {
             self.send_to_user(uid, event.clone());
         }
     }
+
+    pub fn disconnect_user(&self, user_id: Uuid) {
+        self.connections.remove(&user_id);
+    }
 }

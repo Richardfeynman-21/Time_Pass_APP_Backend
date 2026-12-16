@@ -15,15 +15,36 @@ pub struct AccessTokenClaims {
     pub sub: Uuid,
     pub iat: usize,
     pub exp: usize,
+    #[serde(default)]
+    pub typ: Option<String>,
 }
 
 pub fn mint_access_token(config: &Config, user_id: Uuid) -> Result<String, AppError> {
+    mint_typed_token(config, user_id, "user", config.jwt_access_ttl_seconds)
+}
+
+pub fn mint_admin_access_token(config: &Config, admin_id: Uuid) -> Result<String, AppError> {
+    mint_typed_token(
+        config,
+        admin_id,
+        "admin",
+        config.admin_jwt_access_ttl_seconds,
+    )
+}
+
+fn mint_typed_token(
+    config: &Config,
+    sub: Uuid,
+    typ: &str,
+    ttl_seconds: i64,
+) -> Result<String, AppError> {
     let now = Utc::now().timestamp() as usize;
-    let exp = now + (config.jwt_access_ttl_seconds.max(60) as usize);
+    let exp = now + (ttl_seconds.max(60) as usize);
     let claims = AccessTokenClaims {
-        sub: user_id,
+        sub,
         iat: now,
         exp,
+        typ: Some(typ.to_string()),
     };
     encode(
         &Header::default(),
@@ -63,6 +84,23 @@ pub struct AuthUser {
     pub user_id: Uuid,
 }
 
+fn extract_bearer_token(parts: &Parts) -> Result<&str, AppError> {
+    let auth_header = parts
+        .headers
+        .get(AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| AppError::Unauthorized("Missing Authorization header.".to_string()))?;
+
+    auth_header
+        .strip_prefix("Bearer ")
+        .or_else(|| auth_header.strip_prefix("bearer "))
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| {
+            AppError::Unauthorized("Authorization header must use Bearer token.".to_string())
+        })
+}
+
 impl<S> FromRequestParts<S> for AuthUser
 where
     AppState: FromRef<S>,
@@ -72,33 +110,51 @@ where
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
         let app_state = AppState::from_ref(state);
-        let auth_header = parts
-            .headers
-            .get(AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .ok_or_else(|| AppError::Unauthorized("Missing Authorization header.".to_string()))?;
-
-        let token = auth_header
-            .strip_prefix("Bearer ")
-            .or_else(|| auth_header.strip_prefix("bearer "))
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .ok_or_else(|| {
-                AppError::Unauthorized("Authorization header must use Bearer token.".to_string())
-            })?;
-
+        let token = extract_bearer_token(parts)?;
         let claims = verify_access_token(&app_state.config, token)?;
 
-        // Verify user still exists (important after DELETE /users/me).
-        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id = $1)")
-            .bind(claims.sub)
-            .fetch_one(&app_state.db)
-            .await?;
+        if claims.typ.as_deref() == Some("admin") {
+            return Err(AppError::Unauthorized(
+                "Administrator token cannot be used on student endpoints.".to_string(),
+            ));
+        }
 
-        if !exists {
+        let status: Option<(bool, Option<String>, bool)> = sqlx::query_as(
+            r#"
+            SELECT
+                (u.is_suspended AND (u.suspended_until IS NULL OR u.suspended_until > NOW())) AS is_currently_suspended,
+                u.suspension_reason,
+                EXISTS(SELECT 1 FROM blocked_emails be WHERE LOWER(be.email) = LOWER(u.email)) AS is_email_blocked
+            FROM users u
+            WHERE u.id = $1
+            "#,
+        )
+        .bind(claims.sub)
+        .fetch_optional(&app_state.db)
+        .await?;
+
+        let Some((is_suspended, suspension_reason, is_email_blocked)) = status else {
             return Err(AppError::Unauthorized(
                 "Account no longer exists or session invalidated.".to_string(),
             ));
+        };
+
+        if is_email_blocked {
+            return Err(AppError::Forbidden(
+                "This email address has been blocked from accessing Trashly.".to_string(),
+            ));
+        }
+
+        if is_suspended {
+            let msg = match suspension_reason
+                .as_deref()
+                .map(str::trim)
+                .filter(|r| !r.is_empty())
+            {
+                Some(reason) => format!("Your account has been suspended: {reason}"),
+                None => "Your account has been suspended.".to_string(),
+            };
+            return Err(AppError::Forbidden(msg));
         }
 
         Ok(Self {
@@ -108,9 +164,21 @@ where
 }
 
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct AdminUser {
-    pub user_id: Uuid,
+    pub admin_id: Uuid,
+    pub role: String,
+}
+
+impl AdminUser {
+    pub fn require_super_admin(&self) -> Result<(), AppError> {
+        if self.role == "super_admin" {
+            Ok(())
+        } else {
+            Err(AppError::Forbidden(
+                "Super-administrator privileges required.".to_string(),
+            ))
+        }
+    }
 }
 
 impl<S> FromRequestParts<S> for AdminUser
@@ -121,10 +189,37 @@ where
     type Rejection = AppError;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        let _auth = AuthUser::from_request_parts(parts, state).await?;
-        // Admins will be stored in a separate admins table; deny until admin table is wired.
-        Err(AppError::Forbidden(
-            "Administrator privileges required.".to_string(),
-        ))
+        let app_state = AppState::from_ref(state);
+        let token = extract_bearer_token(parts)?;
+        let claims = verify_access_token(&app_state.config, token)?;
+
+        if claims.typ.as_deref() != Some("admin") {
+            return Err(AppError::Forbidden(
+                "Administrator privileges required.".to_string(),
+            ));
+        }
+
+        let row: Option<(String, bool)> =
+            sqlx::query_as("SELECT role, is_active FROM admins WHERE id = $1")
+                .bind(claims.sub)
+                .fetch_optional(&app_state.db)
+                .await?;
+
+        let Some((role, is_active)) = row else {
+            return Err(AppError::Unauthorized(
+                "Administrator account does not exist or session invalidated.".to_string(),
+            ));
+        };
+
+        if !is_active {
+            return Err(AppError::Forbidden(
+                "Administrator account has been deactivated.".to_string(),
+            ));
+        }
+
+        Ok(Self {
+            admin_id: claims.sub,
+            role,
+        })
     }
 }

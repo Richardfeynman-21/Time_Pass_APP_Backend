@@ -20,7 +20,6 @@ pub struct UserRow {
     pub domain_label: String,
     pub cohort_badge: String,
     pub gender: Option<String>,
-    pub granted_scopes: Vec<String>,
     pub handle: Option<String>,
     pub campus_tag: String,
     pub bio: String,
@@ -28,11 +27,12 @@ pub struct UserRow {
     pub active_deck_id: Option<String>,
     pub lead_prompt_label: Option<String>,
     pub lead_prompt_answer: Option<String>,
+    pub second_prompt_label: Option<String>,
+    pub second_prompt_answer: Option<String>,
     pub vibe_chips: Option<Vec<String>>,
     pub show_deck_in_connect: Option<bool>,
     pub interests: Option<Vec<String>>,
     pub visibility_mode: String,
-    pub mutual_reveal_enabled: bool,
     pub anonymous_confession_mode: bool,
     pub notif_matches: bool,
     pub notif_messages: bool,
@@ -45,6 +45,8 @@ pub struct DeckDto {
     pub active_deck_id: Option<String>,
     pub lead_prompt_label: Option<String>,
     pub lead_prompt_answer: Option<String>,
+    pub second_prompt_label: Option<String>,
+    pub second_prompt_answer: Option<String>,
     pub vibe_chips: Option<Vec<String>>,
     pub show_deck_in_connect: Option<bool>,
 }
@@ -58,7 +60,6 @@ pub struct AboutMeDto {
 #[derive(Debug, Clone, Serialize)]
 pub struct PrivacyDto {
     pub visibility_mode: String,
-    pub mutual_reveal_enabled: bool,
     pub anonymous_confession_mode: bool,
 }
 
@@ -105,7 +106,6 @@ impl UserRow {
             mode: AuthPortalMode::Student,
             email: Some(self.email.clone()),
             is_nitw_student: self.is_nitw_student,
-            granted_scopes: self.granted_scopes.clone(),
         }
     }
 
@@ -131,6 +131,8 @@ impl UserRow {
                 active_deck_id: self.active_deck_id.clone(),
                 lead_prompt_label: self.lead_prompt_label.clone(),
                 lead_prompt_answer: self.lead_prompt_answer.clone(),
+                second_prompt_label: self.second_prompt_label.clone(),
+                second_prompt_answer: self.second_prompt_answer.clone(),
                 vibe_chips: self.vibe_chips.clone(),
                 show_deck_in_connect: self.show_deck_in_connect,
             },
@@ -140,7 +142,6 @@ impl UserRow {
             },
             privacy: PrivacyDto {
                 visibility_mode: self.visibility_mode.clone(),
-                mutual_reveal_enabled: self.mutual_reveal_enabled,
                 anonymous_confession_mode: self.anonymous_confession_mode,
             },
             notifications: NotificationsDto {
@@ -156,10 +157,11 @@ pub async fn fetch_user_profile(db: &PgPool, user_id: Uuid) -> AppResult<UserPro
     let user: UserRow = sqlx::query_as(
         r#"
         SELECT id, email, real_name, roll_no, mode, is_nitw_student, domain_label, cohort_badge,
-               gender, granted_scopes, handle,
+               gender, handle,
                campus_tag, bio, avatar_emoji, active_deck_id, lead_prompt_label,
-               lead_prompt_answer, vibe_chips, show_deck_in_connect, interests,
-               visibility_mode, mutual_reveal_enabled,
+               lead_prompt_answer, second_prompt_label, second_prompt_answer,
+               vibe_chips, show_deck_in_connect, interests,
+               visibility_mode,
                anonymous_confession_mode, notif_matches, notif_messages,
                notif_confessions, created_at
         FROM users WHERE id = $1

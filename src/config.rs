@@ -36,6 +36,11 @@ pub struct Config {
     pub email_from: String,
     pub admin_alert_emails: Vec<String>,
     pub admin_webhook_url: String,
+
+    pub admin_jwt_access_ttl_seconds: i64,
+    pub admin_bootstrap_email: String,
+    pub admin_bootstrap_password: String,
+    pub admin_bootstrap_name: String,
 }
 
 impl Config {
@@ -99,6 +104,12 @@ impl Config {
             email_from: env_or("EMAIL_FROM", "Trashly Alerts <alerts@trashly.app>"),
             admin_alert_emails,
             admin_webhook_url: env_or("ADMIN_WEBHOOK_URL", ""),
+            admin_jwt_access_ttl_seconds: env_or("ADMIN_JWT_ACCESS_TTL_SECONDS", "3600")
+                .parse()
+                .unwrap_or(3600),
+            admin_bootstrap_email: env_or("ADMIN_BOOTSTRAP_EMAIL", ""),
+            admin_bootstrap_password: env_or("ADMIN_BOOTSTRAP_PASSWORD", ""),
+            admin_bootstrap_name: env_or("ADMIN_BOOTSTRAP_NAME", "Super Admin"),
         })
     }
 

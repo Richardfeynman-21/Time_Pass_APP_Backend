@@ -27,7 +27,7 @@ pub fn spawn_cleanup_worker(state: AppState) {
         }
     });
 
-    // 15-minute tick: orphan R2 media (>2h unattached) + expired refresh tokens
+    // 15-minute tick: orphan R2 media (>2h unattached), expired refresh tokens, expired idempotency keys
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(900));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -35,6 +35,7 @@ pub fn spawn_cleanup_worker(state: AppState) {
             interval.tick().await;
             purge_orphan_media(&state).await;
             purge_expired_refresh_tokens(&state).await;
+            purge_expired_idempotency_keys(&state).await;
         }
     });
 }
@@ -114,5 +115,27 @@ async fn purge_expired_refresh_tokens(state: &AppState) {
     .await
     {
         tracing::warn!(error = %e, "Failed to purge expired refresh tokens");
+    }
+
+    if let Err(e) = sqlx::query(
+        r#"
+        DELETE FROM admin_refresh_tokens
+        WHERE expires_at < NOW()
+           OR (revoked_at IS NOT NULL AND revoked_at < NOW() - INTERVAL '7 days')
+        "#,
+    )
+    .execute(&state.db)
+    .await
+    {
+        tracing::warn!(error = %e, "Failed to purge expired admin refresh tokens");
+    }
+}
+
+async fn purge_expired_idempotency_keys(state: &AppState) {
+    if let Err(e) = sqlx::query("DELETE FROM idempotency_keys WHERE expires_at < NOW()")
+        .execute(&state.db)
+        .await
+    {
+        tracing::warn!(error = %e, "Failed to purge expired idempotency keys");
     }
 }

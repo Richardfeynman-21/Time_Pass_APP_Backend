@@ -36,14 +36,33 @@ pub async fn ws_upgrade_handler(
         .ok_or_else(|| AppError::Unauthorized("Missing WebSocket access token.".to_string()))?;
 
     let claims = verify_access_token(&state.config, token)?;
+    if claims.typ.as_deref() == Some("admin") {
+        return Err(AppError::Unauthorized(
+            "Administrator tokens cannot connect to student WebSocket.".to_string(),
+        ));
+    }
 
-    let exists: Option<Uuid> = sqlx::query_scalar("SELECT id FROM users WHERE id = $1")
-        .bind(claims.sub)
-        .fetch_optional(&state.db)
-        .await?;
-    if exists.is_none() {
+    let status: Option<(bool, bool)> = sqlx::query_as(
+        r#"
+        SELECT
+            (u.is_suspended AND (u.suspended_until IS NULL OR u.suspended_until > NOW())) AS is_currently_suspended,
+            EXISTS(SELECT 1 FROM blocked_emails be WHERE LOWER(be.email) = LOWER(u.email)) AS is_email_blocked
+        FROM users u
+        WHERE u.id = $1
+        "#,
+    )
+    .bind(claims.sub)
+    .fetch_optional(&state.db)
+    .await?;
+
+    let Some((is_suspended, is_email_blocked)) = status else {
         return Err(AppError::Unauthorized(
             "User account does not exist.".to_string(),
+        ));
+    };
+    if is_suspended || is_email_blocked {
+        return Err(AppError::Forbidden(
+            "Account is suspended or email is blocked.".to_string(),
         ));
     }
 
@@ -66,16 +85,21 @@ async fn handle_socket(socket: WebSocket, state: AppState, user_id: Uuid) {
 
         loop {
             tokio::select! {
-                Some(event) = rx.recv() => {
-                    match serde_json::to_string(&event) {
-                        Ok(text) => {
-                            if ws_sender.send(Message::Text(text.into())).await.is_err() {
-                                break;
+                opt = rx.recv() => {
+                    match opt {
+                        Some(event) => {
+                            match serde_json::to_string(&event) {
+                                Ok(text) => {
+                                    if ws_sender.send(Message::Text(text.into())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                Err(e) => {
+                                    tracing::warn!(error = %e, "Failed to serialize WS ServerEvent");
+                                }
                             }
                         }
-                        Err(e) => {
-                            tracing::warn!(error = %e, "Failed to serialize WS ServerEvent");
-                        }
+                        None => break,
                     }
                 }
                 _ = heartbeat.tick() => {
