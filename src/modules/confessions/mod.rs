@@ -47,6 +47,7 @@ pub struct ConfessionGuessDto {
 pub struct ConfessionItemDto {
     pub id: Uuid,
     pub number: i32,
+    pub confession_title: String,
     pub author_handle: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub avatar_emoji: Option<String>,
@@ -66,6 +67,7 @@ pub struct ConfessionItemDto {
 pub struct ConfessionRow {
     id: Uuid,
     number: i32,
+    confession_title: String,
     body: String,
     first_letter_clue: Option<String>,
     branch_clue: Option<String>,
@@ -190,7 +192,7 @@ async fn fetch_confessions_page_1(db: &PgPool) -> AppResult<CachedConfessionsPag
     let rows: Vec<ConfessionRow> = sqlx::query_as(
         r#"
         SELECT
-            c.id, c.number, c.body, c.first_letter_clue, c.branch_clue,
+            c.id, c.number, c.confession_title, c.body, c.first_letter_clue, c.branch_clue,
             c.custom_clues, c.post_without_clues, c.score, c.guess_count,
             c.is_featured, c.created_at,
             c.author_id, u.handle AS author_handle,
@@ -273,7 +275,7 @@ async fn list_confessions(
     let rows: Vec<ConfessionRow> = sqlx::query_as(
         r#"
         SELECT
-            c.id, c.number, c.body, c.first_letter_clue, c.branch_clue,
+            c.id, c.number, c.confession_title, c.body, c.first_letter_clue, c.branch_clue,
             c.custom_clues, c.post_without_clues, c.score, c.guess_count,
             c.is_featured, c.created_at,
             c.author_id, u.handle AS author_handle,
@@ -340,7 +342,7 @@ async fn get_confession(
     let row: ConfessionRow = sqlx::query_as(
         r#"
         SELECT
-            c.id, c.number, c.body, c.first_letter_clue, c.branch_clue,
+            c.id, c.number, c.confession_title, c.body, c.first_letter_clue, c.branch_clue,
             c.custom_clues, c.post_without_clues, c.score, c.guess_count,
             c.is_featured, c.created_at,
             c.author_id, u.handle AS author_handle,
@@ -385,6 +387,8 @@ async fn get_confession(
 
 #[derive(Debug, Deserialize)]
 struct CreateConfessionRequest {
+    #[serde(default, alias = "title")]
+    confession_title: Option<String>,
     body: String,
     #[serde(default)]
     first_letter_clue: Option<String>,
@@ -407,6 +411,15 @@ async fn create_confession(
     State(state): State<AppState>,
     Json(req): Json<CreateConfessionRequest>,
 ) -> AppResult<(StatusCode, Json<CreateConfessionResponse>)> {
+    let confession_title = req
+        .confession_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| "Confession".to_string());
+    validate_no_doxx(&confession_title, Some("confession_title"))?;
+
     let body = req.body.trim();
     if body.is_empty() {
         return Err(AppError::validation_field(
@@ -469,14 +482,15 @@ async fn create_confession(
     let conf_id: Uuid = sqlx::query_scalar(
         r#"
         INSERT INTO confessions (
-            author_id, body, first_letter_clue, branch_clue,
+            author_id, confession_title, body, first_letter_clue, branch_clue,
             custom_clues, post_without_clues, is_featured
         )
-        VALUES ($1, $2, $3, $4, $5, $6, TRUE)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE)
         RETURNING id
         "#,
     )
     .bind(auth.user_id)
+    .bind(&confession_title)
     .bind(body)
     .bind(&first_letter_clue)
     .bind(&branch_clue)
@@ -488,7 +502,7 @@ async fn create_confession(
     let conf_row: ConfessionRow = sqlx::query_as(
         r#"
         SELECT
-            c.id, c.number, c.body, c.first_letter_clue, c.branch_clue,
+            c.id, c.number, c.confession_title, c.body, c.first_letter_clue, c.branch_clue,
             c.custom_clues, c.post_without_clues, c.score, c.guess_count,
             c.is_featured, c.created_at,
             c.author_id, u.handle AS author_handle,
@@ -528,7 +542,7 @@ async fn create_confession(
             .filter(|g| !g.is_empty())
             .map(str::to_string),
         time_ago: format_time_ago(conf_row.created_at),
-        title: format!("Guess Who #{}", conf_row.number),
+        title: conf_row.confession_title.clone(),
         body: conf_row.body.clone(),
         score: conf_row.score,
         user_vote: "none",
@@ -547,7 +561,7 @@ async fn create_confession(
         voice_mask: None,
         audio_duration_label: None,
         waveform_bars: Vec::new(),
-        tags: vec!["#GuessWho".to_string(), "#Confessions".to_string()],
+        tags: confession_tags(conf_row.number, &conf_row.confession_title),
         poll: None,
     };
 
@@ -792,6 +806,17 @@ async fn create_guess(
     ))
 }
 
+fn confession_tags(number: i32, confession_title: &str) -> Vec<String> {
+    let num_tag = format!("#{number}");
+    if confession_title.eq_ignore_ascii_case("guess who") {
+        vec![num_tag, "#GuessWho".to_string(), "#Confessions".to_string()]
+    } else if confession_title.eq_ignore_ascii_case("ngl") {
+        vec![num_tag, "#NGL".to_string(), "#Confessions".to_string()]
+    } else {
+        vec![num_tag, "#Confessions".to_string()]
+    }
+}
+
 fn map_confession_dto(r: ConfessionRow, guesses: Vec<ConfessionGuessDto>) -> ConfessionItemDto {
     let author_handle = if r.anonymous_confession_mode {
         "@anonymous".to_string()
@@ -812,6 +837,7 @@ fn map_confession_dto(r: ConfessionRow, guesses: Vec<ConfessionGuessDto>) -> Con
     ConfessionItemDto {
         id: r.id,
         number: r.number,
+        confession_title: r.confession_title,
         author_handle,
         avatar_emoji,
         gender_label,
@@ -842,6 +868,7 @@ mod tests {
                     row: ConfessionRow {
                         id: Uuid::from_u128(10),
                         number: 1,
+                        confession_title: "Midnight chai".to_string(),
                         body: "Confession 1".to_string(),
                         first_letter_clue: None,
                         branch_clue: None,
@@ -864,6 +891,7 @@ mod tests {
                     row: ConfessionRow {
                         id: Uuid::from_u128(20),
                         number: 2,
+                        confession_title: "NGL".to_string(),
                         body: "Confession 2".to_string(),
                         first_letter_clue: None,
                         branch_clue: None,
@@ -911,5 +939,58 @@ mod tests {
         );
         assert!(page.entries[0].row.anonymous_confession_mode);
         assert_eq!(page.entries[0].row.author_avatar_emoji, None);
+    }
+
+    #[test]
+    fn confession_title_request_and_dto_map_cleanly() {
+        let minimal: CreateConfessionRequest =
+            serde_json::from_str(r#"{"body":"Hello"}"#).unwrap();
+        assert_eq!(minimal.confession_title, None);
+
+        let with_title: CreateConfessionRequest =
+            serde_json::from_str(r#"{"confession_title":"NGL","body":"Hello"}"#).unwrap();
+        assert_eq!(with_title.confession_title.as_deref(), Some("NGL"));
+
+        let dto = map_confession_dto(
+            ConfessionRow {
+                id: Uuid::nil(),
+                number: 7,
+                confession_title: "Guess Who".to_string(),
+                body: "Hello".to_string(),
+                first_letter_clue: None,
+                branch_clue: None,
+                custom_clues: None,
+                post_without_clues: true,
+                score: 0,
+                guess_count: 0,
+                is_featured: true,
+                created_at: Utc::now(),
+                author_id: Uuid::from_u128(1),
+                author_handle: None,
+                author_avatar_emoji: None,
+                author_gender: None,
+                author_is_nitw: true,
+                anonymous_confession_mode: true,
+            },
+            Vec::new(),
+        );
+        assert_eq!(dto.number, 7);
+        assert_eq!(dto.confession_title, "Guess Who");
+        assert_eq!(
+            confession_tags(7, "Guess Who"),
+            vec![
+                "#7".to_string(),
+                "#GuessWho".to_string(),
+                "#Confessions".to_string()
+            ]
+        );
+        assert_eq!(
+            confession_tags(8, "NGL"),
+            vec!["#8".to_string(), "#NGL".to_string(), "#Confessions".to_string()]
+        );
+        assert_eq!(
+            confession_tags(9, "Late night thoughts"),
+            vec!["#9".to_string(), "#Confessions".to_string()]
+        );
     }
 }

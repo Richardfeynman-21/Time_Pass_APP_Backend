@@ -554,6 +554,7 @@ struct AdminConfessionRow {
     author_id: Uuid,
     author_handle: Option<String>,
     anonymous_confession_mode: bool,
+    confession_title: String,
     body: String,
     first_letter_clue: Option<String>,
     branch_clue: Option<String>,
@@ -573,6 +574,7 @@ pub struct AdminConfessionDto {
     pub number: i32,
     pub author_id: Uuid,
     pub author_handle: String,
+    pub confession_title: String,
     pub body: String,
     pub first_letter_clue: Option<String>,
     pub branch_clue: Option<String>,
@@ -598,6 +600,7 @@ impl From<AdminConfessionRow> for AdminConfessionDto {
             number: r.number,
             author_id: r.author_id,
             author_handle,
+            confession_title: r.confession_title,
             body: r.body,
             first_letter_clue: r.first_letter_clue,
             branch_clue: r.branch_clue,
@@ -641,7 +644,7 @@ async fn list_confessions(
         SELECT
             c.id, c.number, c.author_id,
             u.handle AS author_handle, u.anonymous_confession_mode,
-            c.body, c.first_letter_clue, c.branch_clue, c.custom_clues,
+            c.confession_title, c.body, c.first_letter_clue, c.branch_clue, c.custom_clues,
             c.post_without_clues, c.score, c.guess_count, c.is_featured, c.is_hidden,
             (SELECT COUNT(*)::bigint FROM moderation_reports mr WHERE mr.target_type = 'post' AND mr.target_id = c.id) AS reports_count,
             c.created_at
@@ -655,7 +658,8 @@ async fn list_confessions(
         AND (
             $2::text IS NULL
             OR c.body ILIKE $2
-            OR ('Guess Who #' || c.number::text) ILIKE $2
+            OR COALESCE(c.confession_title, '') ILIKE $2
+            OR ('#' || c.number::text) ILIKE $2
             OR COALESCE(c.branch_clue, '') ILIKE $2
         )
         AND (NOT $3 OR (c.created_at, c.id) < ($4, $5))
@@ -729,7 +733,7 @@ async fn get_confession_detail(
         SELECT
             c.id, c.number, c.author_id,
             u.handle AS author_handle, u.anonymous_confession_mode,
-            c.body, c.first_letter_clue, c.branch_clue, c.custom_clues,
+            c.confession_title, c.body, c.first_letter_clue, c.branch_clue, c.custom_clues,
             c.post_without_clues, c.score, c.guess_count, c.is_featured, c.is_hidden,
             (SELECT COUNT(*)::bigint FROM moderation_reports mr WHERE mr.target_type = 'post' AND mr.target_id = c.id) AS reports_count,
             c.created_at
@@ -1083,7 +1087,7 @@ async fn list_reports(
                 WHEN mr.target_type = 'post' THEN COALESCE(
                     NULLIF(p.title, ''),
                     LEFT(p.body, 140),
-                    'Guess Who #' || cf.number::text || ': ' || LEFT(cf.body, 120)
+                    '#' || cf.number::text || ' · ' || LEFT(COALESCE(NULLIF(TRIM(cf.confession_title), ''), cf.body), 120)
                 )
                 ELSE NULL
             END AS target_preview,

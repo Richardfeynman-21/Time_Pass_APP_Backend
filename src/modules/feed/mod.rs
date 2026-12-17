@@ -413,8 +413,12 @@ async fn fetch_cached_feed_page(db: &PgPool, filter_key: &str) -> AppResult<Cach
             SELECT
                 c.id, 'guessWho'::text AS kind, 'campus'::text AS audience,
                 u.anonymous_confession_mode AS is_anon,
-                'Guess Who #' || c.number::text AS title, c.body,
-                ARRAY['#GuessWho', '#Confessions']::text[] AS tags,
+                COALESCE(NULLIF(TRIM(c.confession_title), ''), '#' || c.number::text) AS title, c.body,
+                ARRAY['#' || c.number::text] || CASE
+                    WHEN LOWER(TRIM(c.confession_title)) = 'guess who' THEN ARRAY['#GuessWho', '#Confessions']::text[]
+                    WHEN LOWER(TRIM(c.confession_title)) = 'ngl' THEN ARRAY['#NGL', '#Confessions']::text[]
+                    ELSE ARRAY['#Confessions']::text[]
+                END AS tags,
                 '{}'::text[] AS image_urls,
                 NULL::text AS audio_media_id, NULL::text AS audio_url,
                 NULL::text AS voice_mask, NULL::text AS audio_duration_label,
@@ -631,8 +635,12 @@ async fn get_feed(
             SELECT
                 c.id, 'guessWho'::text AS kind, 'campus'::text AS audience,
                 u.anonymous_confession_mode AS is_anon,
-                'Guess Who #' || c.number::text AS title, c.body,
-                ARRAY['#GuessWho', '#Confessions']::text[] AS tags,
+                COALESCE(NULLIF(TRIM(c.confession_title), ''), '#' || c.number::text) AS title, c.body,
+                ARRAY['#' || c.number::text] || CASE
+                    WHEN LOWER(TRIM(c.confession_title)) = 'guess who' THEN ARRAY['#GuessWho', '#Confessions']::text[]
+                    WHEN LOWER(TRIM(c.confession_title)) = 'ngl' THEN ARRAY['#NGL', '#Confessions']::text[]
+                    ELSE ARRAY['#Confessions']::text[]
+                END AS tags,
                 '{}'::text[] AS image_urls,
                 NULL::text AS audio_media_id, NULL::text AS audio_url,
                 NULL::text AS voice_mask, NULL::text AS audio_duration_label,
@@ -1400,7 +1408,7 @@ async fn report_post(
         {
             (false, title)
         } else if let Some(title) = sqlx::query_scalar::<_, String>(
-            "SELECT 'Guess Who #' || number::text FROM confessions WHERE id = $1",
+            "SELECT COALESCE(NULLIF(TRIM(confession_title), ''), '#' || number::text) FROM confessions WHERE id = $1",
         )
         .bind(post_id)
         .fetch_optional(&state.db)
@@ -1554,8 +1562,12 @@ async fn search_feed(
             SELECT
                 c.id, 'guessWho'::text AS kind, 'campus'::text AS audience,
                 u.anonymous_confession_mode AS is_anon,
-                'Guess Who #' || c.number::text AS title, c.body,
-                ARRAY['#GuessWho', '#Confessions']::text[] AS tags,
+                COALESCE(NULLIF(TRIM(c.confession_title), ''), '#' || c.number::text) AS title, c.body,
+                ARRAY['#' || c.number::text] || CASE
+                    WHEN LOWER(TRIM(c.confession_title)) = 'guess who' THEN ARRAY['#GuessWho', '#Confessions']::text[]
+                    WHEN LOWER(TRIM(c.confession_title)) = 'ngl' THEN ARRAY['#NGL', '#Confessions']::text[]
+                    ELSE ARRAY['#Confessions']::text[]
+                END AS tags,
                 '{}'::text[] AS image_urls,
                 NULL::text AS audio_media_id, NULL::text AS audio_url,
                 NULL::text AS voice_mask, NULL::text AS audio_duration_label,
@@ -1583,7 +1595,9 @@ async fn search_feed(
             WHERE NOT c.is_hidden
               AND (
                   c.body ILIKE $3
-                  OR ('Guess Who #' || c.number::text) ILIKE $3
+                  OR COALESCE(c.confession_title, '') ILIKE $3
+                  OR ('#' || c.number::text) ILIKE $3
+                  OR COALESCE(c.first_letter_clue, '') ILIKE $3
                   OR COALESCE(c.first_letter_clue, '') ILIKE $3
                   OR COALESCE(c.branch_clue, '') ILIKE $3
                   OR array_to_string(COALESCE(c.custom_clues, '{}'), ' ') ILIKE $3
@@ -1901,7 +1915,7 @@ async fn compute_trending_headline(db: &PgPool) -> AppResult<String> {
             SELECT title, score, created_at FROM posts
             WHERE NOT is_hidden AND created_at > NOW() - INTERVAL '48 hours'
             UNION ALL
-            SELECT 'Guess Who #' || number::text AS title, score, created_at FROM confessions
+            SELECT COALESCE(NULLIF(TRIM(confession_title), ''), '#' || number::text) AS title, score, created_at FROM confessions
             WHERE NOT is_hidden AND created_at > NOW() - INTERVAL '48 hours'
         ) recent
         ORDER BY score DESC, created_at DESC

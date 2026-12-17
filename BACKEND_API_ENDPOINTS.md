@@ -82,7 +82,7 @@
 
 | Method & Path | Auth | Request / Query | Response |
 | :--- | :--- | :--- | :--- |
-| `GET /api/v1/feed` | Bearer | `?filter=hot\|fresh\|top\|confessions\|movies\|whisper&cursor=...&limit=20` | `{ "trending_headline": "...", "items": [FeedPostDto], "next_cursor": "..." \| null }` |
+| `GET /api/v1/feed` | Bearer | `?filter=hot\|fresh\|top\|confessions\|movies\|whisper&cursor=...&limit=20` | `{ "trending_headline": "...", "items": [FeedPostDto], "next_cursor": "..." \| null }` (`avatar_emoji` included when non-anonymous) |
 | `POST /api/v1/posts` | Bearer | `{ "title", "body", "kind": "standard"\|"guessWho"\|"whisperAudio"\|"autoPurge", "audience": "campus"\|"friends"\|"hostel_18k", "is_anon", "location_label"?, "tags"?, "image_media_ids"?, "audio_media_id"?, "voice_mask"?, "poll"?: { "options": [...], "duration_hours", "question"? }, "expires_in_hours"? }` | `201 Created`: `FeedPostDto` (marks attached media, creates structured poll options) |
 | `DELETE /api/v1/posts/{post_id}` | Bearer | Path: `post_id` | Author-only deletion of a post or confession, cleans up attached media & votes, invalidates caches; `204 No Content` |
 | `POST /api/v1/posts/{post_id}/vote` | Bearer | `{ "direction": "up" \| "down" \| "none" }` | Updates score & `hot_score`, broadcasts `feed.post.metrics` via WS; `{ "post_id", "score", "user_vote" }` |
@@ -90,7 +90,7 @@
 | `DELETE /api/v1/posts/{post_id}/bookmark` | Bearer | Path: `post_id` | `{ "is_bookmarked": false }` |
 | `POST /api/v1/posts/{post_id}/poll/vote` | Bearer | `{ "option_id": "<uuid>" }` | `{ "poll": PollSummaryDto }` |
 | `POST /api/v1/posts/{post_id}/report` | Bearer | `{ "reason": "harassment" \| "doxxing" \| "spam" \| "other", "details"? }` | Auto-hides post at 3+ distinct reporters; sends admin alert; `{ "reported": true }` |
-| `GET /api/v1/feed/search` | Bearer | `?q=...&cursor=...&limit=20` | GIN `tsvector` + ILIKE search; `{ "items": [FeedPostDto], "next_cursor" }` |
+| `GET /api/v1/feed/search` | Bearer | `?q=...&cursor=...&limit=20` | GIN `tsvector` + ILIKE search (`#<number>` & `confession_title` included); `{ "items": [FeedPostDto], "next_cursor" }` |
 | `GET /api/v1/search/discovery` | Bearer | — | `{ "trending_headline", "trending_topics", "visual_whispers", "channels", "all_tags" }` |
 | `GET /api/v1/users/me/recent-searches` | Bearer | — | `{ "terms": [...] }` |
 | `POST /api/v1/users/me/recent-searches` | Bearer | `{ "term": "..." }` | `{ "terms": [...] }` |
@@ -102,7 +102,7 @@
 
 | Method & Path | Auth | Request / Query | Response |
 | :--- | :--- | :--- | :--- |
-| `GET /api/v1/threads/{thread_id}` | Bearer | `?sort=best\|top_rated\|newest` | `ThreadDetailDto` with nested `comments[]` tree, vote/bookmark/mute/hide/report flags, poll & audio metadata |
+| `GET /api/v1/threads/{thread_id}` | Bearer | `?sort=best\|top_rated\|newest` | `ThreadDetailDto` (`avatar_emoji` when non-anonymous) with nested `comments[]` tree, vote/bookmark/mute/hide/report flags, poll & audio metadata |
 | `POST /api/v1/posts/{thread_id}/comments` | Bearer | `{ "body": "...", "parent_comment_id"?: "<uuid>" }` | Anti-doxx checked; broadcasts `feed.post.metrics` & enqueues FCM push (unless muted); `201 Created`: `{ "comment": ThreadCommentDto, "total_responses" }` |
 | `POST /api/v1/comments/{comment_id}/vote` | Bearer | `{ "direction": "up" \| "none" }` | `{ "comment_id", "score", "is_upvoted" }` |
 | `POST /api/v1/posts/{thread_id}/mute` | Bearer | Path: `thread_id` | `{ "is_muted": true }` |
@@ -112,13 +112,13 @@
 
 ---
 
-## 6. Confessions (Guess Who)
+## 6. Confessions
 
 | Method & Path | Auth | Request / Query | Response |
 | :--- | :--- | :--- | :--- |
-| `GET /api/v1/confessions` | Bearer | `?cursor=...&limit=20` | `{ "items": [ConfessionItemDto], "next_cursor" }` (each includes top 5 recent guesses) |
-| `POST /api/v1/confessions` | Bearer | `{ "body", "hostel_clue"?, "first_letter_clue"?, "branch_clue"?, "custom_clues"?, "post_without_clues"? }` | Anti-doxx checked; creates confession + mirrored `guessWho` feed post; `201 Created`: `{ "confession": ConfessionItemDto, "feed_post": FeedPostDto }` |
-| `GET /api/v1/confessions/{confession_id}` | Bearer | Path: `confession_id` | `ConfessionItemDto` with up to 30 guesses |
+| `GET /api/v1/confessions` | Bearer | `?cursor=...&limit=20` | `{ "items": [ConfessionItemDto], "next_cursor" }` (`number`, `confession_title`, `avatar_emoji` if non-anon, top 5 guesses) |
+| `POST /api/v1/confessions` | Bearer | `{ "confession_title"?, "body", "first_letter_clue"?, "branch_clue"?, "custom_clues"?, "post_without_clues"? }` | `confession_title` supports `"Guess Who"`, `"NGL"`, or custom text (defaults to `"Confession"`); anti-doxx checked; `201 Created`: `{ "confession": ConfessionItemDto, "feed_post": FeedPostDto }` (tags include `#<number>`) |
+| `GET /api/v1/confessions/{confession_id}` | Bearer | Path: `confession_id` | `ConfessionItemDto` (`number`, `confession_title`, `avatar_emoji` if non-anon) with up to 30 guesses |
 | `GET /api/v1/confessions/{confession_id}/guesses` | Bearer | `?cursor=...&limit=30` | `{ "confession_id", "guess_count", "items": [ConfessionGuessDto], "next_cursor" }` |
 | `POST /api/v1/confessions/{confession_id}/guesses` | Bearer | `{ "guess_text": "..." }` | Anti-doxx checked; assigns rotating per-confession `#AliasXX`, enqueues FCM push; `201 Created`: `{ "guess": ConfessionGuessDto, "guess_count" }` |
 
@@ -160,8 +160,8 @@
 
 | Method & Path | Auth | Request / Query | Response |
 | :--- | :--- | :--- | :--- |
-| `GET /api/v1/chats` | Bearer | `?filter=all\|mutualReveals\|expiring&cursor=...&limit=20` | `{ "items": [ChatConversationDto], "next_cursor" }` (`revealed_identity` gated by `mutuallyRevealed`) |
-| `GET /api/v1/chats/{chat_id}` | Bearer | Optional `?mark_read=true` | `ChatConversationDto` (optionally marks unread messages as read & emits `chat.read` once) |
+| `GET /api/v1/chats` | Bearer | `?filter=all\|mutualReveals\|expiring&cursor=...&limit=20` | `{ "items": [ChatConversationDto], "next_cursor" }` (includes `gender_symbol`, `gender_label`; `revealed_identity` gated by `mutuallyRevealed`) |
+| `GET /api/v1/chats/{chat_id}` | Bearer | Optional `?mark_read=true` | `ChatConversationDto` (`gender_symbol`, `gender_label`; optionally marks unread messages as read & emits `chat.read` once) |
 | `DELETE /api/v1/chats/{chat_id}` | Bearer | Path: `chat_id` | Soft-deletes caller's side (deletes row if both deleted); `204 No Content` |
 | `GET /api/v1/chats/{chat_id}/messages` | Bearer | `?cursor=...&limit=50` (`max 100`), optional `&mark_read=true` | `{ "items": [ChatMessageDto], "next_cursor" }` (returned oldest→newest per page) |
 | `POST /api/v1/chats/{chat_id}/messages` | Bearer | `{ "text"?, "reply_to_message_id"?, "media_id"?, "audio_media_id"?, "client_nonce"? }` (`Idempotency-Key` header supported) | Idempotent on `Idempotency-Key`/`client_nonce`; pushes `chat.message.created` over WS; enqueues FCM push if peer offline & unmuted; `201 Created`: `ChatMessageDto` |

@@ -33,6 +33,22 @@ pub fn resolve_public_avatar_emoji(is_anon: bool, raw: Option<&str>) -> Option<S
     }
 }
 
+pub fn format_gender_badge(raw: Option<&str>) -> (String, &'static str) {
+    let label = raw
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| "Student".to_string());
+
+    let symbol = match label.to_lowercase().as_str() {
+        "female" => "♀",
+        "male" => "♂",
+        _ => "⚧",
+    };
+
+    (label, symbol)
+}
+
 pub fn compute_initials(handle: &str) -> String {
     let cleaned = handle.trim().trim_start_matches('@');
     if cleaned.is_empty() {
@@ -123,5 +139,15 @@ mod tests {
             resolve_public_avatar_emoji(false, Some(" 🌙 ")),
             Some("🌙".to_string())
         );
+    }
+
+    #[test]
+    fn formats_gender_label_and_symbol() {
+        use super::format_gender_badge;
+        assert_eq!(format_gender_badge(Some("Female")), ("Female".to_string(), "♀"));
+        assert_eq!(format_gender_badge(Some(" male ")), ("male".to_string(), "♂"));
+        assert_eq!(format_gender_badge(Some("Other")), ("Other".to_string(), "⚧"));
+        assert_eq!(format_gender_badge(None), ("Student".to_string(), "⚧"));
+        assert_eq!(format_gender_badge(Some("  ")), ("Student".to_string(), "⚧"));
     }
 }

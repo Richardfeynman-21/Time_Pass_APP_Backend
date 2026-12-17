@@ -179,6 +179,7 @@ CREATE TABLE confessions (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     number SERIAL UNIQUE NOT NULL,
     author_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    confession_title TEXT NOT NULL DEFAULT 'Confession',
     body TEXT NOT NULL,
     first_letter_clue TEXT DEFAULT NULL,
     branch_clue TEXT DEFAULT NULL,

@@ -182,7 +182,7 @@ async fn get_my_activity(
                     'confession'::text AS item_kind,
                     'guessWho'::text AS post_kind,
                     'campus'::text AS audience,
-                    ''::text AS title,
+                    COALESCE(c.confession_title, '')::text AS title,
                     c.body,
                     '{}'::text[] AS image_urls,
                     CASE
@@ -219,12 +219,13 @@ async fn get_my_activity(
         .map(|r| {
             let time_ago = format_time_ago(r.created_at);
             if r.item_kind == "confession" {
+                let title = Some(r.title).filter(|t| !t.trim().is_empty());
                 MyActivityItemDto {
                     id: r.id,
                     kind: "confession",
                     category_label: "Confession · Guess Who".to_string(),
                     time_ago,
-                    title: None,
+                    title,
                     body: r.body,
                     image_url: None,
                     score: None,

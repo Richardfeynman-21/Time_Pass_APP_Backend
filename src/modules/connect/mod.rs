@@ -19,7 +19,7 @@ use crate::{
     pagination::clamp_limit,
     realtime::events::ServerEvent,
     state::AppState,
-    utils::{compute_initials, format_at_handle, format_time_ago},
+    utils::{compute_initials, format_at_handle, format_gender_badge, format_time_ago},
 };
 
 pub fn router() -> Router<AppState> {
@@ -204,19 +204,7 @@ async fn fetch_candidate_profiles(
 }
 
 fn map_candidate_to_profile(c: CandidateRow) -> ConnectProfileDto {
-    let gender_label = c
-        .gender
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| "Student".to_string());
-
-    let gender_symbol = match gender_label.to_lowercase().as_str() {
-        "female" => "♀",
-        "male" => "♂",
-        _ => "⚧",
-    };
+    let (gender_label, gender_symbol) = format_gender_badge(c.gender.as_deref());
 
     let verification_label = if c.is_nitw_student {
         "Verified Student".to_string()

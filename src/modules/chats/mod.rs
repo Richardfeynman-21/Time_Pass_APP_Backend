@@ -22,7 +22,10 @@ use crate::{
     pagination::{clamp_limit, Cursor, PaginatedResponse},
     realtime::events::ServerEvent,
     state::AppState,
-    utils::{compute_initials, format_at_handle, format_duration_label, format_expires_in, format_time_ago},
+    utils::{
+        compute_initials, format_at_handle, format_duration_label, format_expires_in,
+        format_gender_badge, format_time_ago,
+    },
 };
 
 const ALLOWED_REACTIONS: &[&str] = &["❤️", "😂", "😮", "😢", "👍", "🔥"];
@@ -79,6 +82,8 @@ pub struct ChatConversationDto {
     pub initials: String,
     pub emoji: Option<String>,
     pub image_url: Option<String>,
+    pub gender_symbol: &'static str,
+    pub gender_label: String,
     pub is_verified: bool,
     pub is_encrypted: bool,
     pub is_expiring: bool,
@@ -112,6 +117,7 @@ struct ConversationRow {
     last_message_preview: Option<String>,
     peer_handle: Option<String>,
     peer_emoji: String,
+    peer_gender: Option<String>,
     peer_is_verified: bool,
     revealed_real_name: Option<String>,
     revealed_roll_no: Option<String>,
@@ -176,6 +182,7 @@ async fn list_chats(
             c.is_expiring, c.expires_at, c.last_message_at, c.last_message_preview,
             u.handle AS peer_handle,
             u.avatar_emoji AS peer_emoji,
+            u.gender AS peer_gender,
             u.is_nitw_student AS peer_is_verified,
             CASE WHEN c.user_low_revealed AND c.user_high_revealed THEN u.real_name ELSE NULL END AS revealed_real_name,
             CASE WHEN c.user_low_revealed AND c.user_high_revealed THEN u.roll_no ELSE NULL END AS revealed_roll_no,
@@ -276,6 +283,7 @@ pub async fn fetch_conversation_dto(
             c.is_expiring, c.expires_at, c.last_message_at, c.last_message_preview,
             u.handle AS peer_handle,
             u.avatar_emoji AS peer_emoji,
+            u.gender AS peer_gender,
             u.is_nitw_student AS peer_is_verified,
             CASE WHEN c.user_low_revealed AND c.user_high_revealed THEN u.real_name ELSE NULL END AS revealed_real_name,
             CASE WHEN c.user_low_revealed AND c.user_high_revealed THEN u.roll_no ELSE NULL END AS revealed_roll_no,
@@ -351,6 +359,7 @@ fn map_conversation_dto(r: ConversationRow, caller_id: Uuid) -> ChatConversation
     let handle = format_at_handle(r.peer_handle.as_deref());
     let initials = compute_initials(&handle);
     let countdown_label = format_expires_in(r.expires_at).unwrap_or_default();
+    let (gender_label, gender_symbol) = format_gender_badge(r.peer_gender.as_deref());
 
     ChatConversationDto {
         id: r.id,
@@ -358,6 +367,8 @@ fn map_conversation_dto(r: ConversationRow, caller_id: Uuid) -> ChatConversation
         initials,
         emoji: Some(r.peer_emoji),
         image_url: None,
+        gender_symbol,
+        gender_label,
         is_verified: r.peer_is_verified,
         is_encrypted: true,
         is_expiring: r.is_expiring,
@@ -1631,5 +1642,33 @@ mod tests {
         assert_eq!(compute_reveal_status(true, false), "selfRequested");
         assert_eq!(compute_reveal_status(false, true), "peerRequested");
         assert_eq!(compute_reveal_status(true, true), "mutuallyRevealed");
+
+        let dto = map_conversation_dto(
+            ConversationRow {
+                id: Uuid::nil(),
+                user_low_id: Uuid::from_u128(1),
+                user_high_id: Uuid::from_u128(2),
+                user_low_revealed: false,
+                user_high_revealed: false,
+                user_low_muted: false,
+                user_high_muted: false,
+                user_low_last_read_at: None,
+                user_high_last_read_at: None,
+                is_expiring: false,
+                expires_at: None,
+                last_message_at: Utc::now(),
+                last_message_preview: None,
+                peer_handle: Some("midnight_owl".to_string()),
+                peer_emoji: "🌙".to_string(),
+                peer_gender: Some("Female".to_string()),
+                peer_is_verified: true,
+                revealed_real_name: None,
+                revealed_roll_no: None,
+                unread_count: 0,
+            },
+            Uuid::from_u128(1),
+        );
+        assert_eq!(dto.gender_label, "Female");
+        assert_eq!(dto.gender_symbol, "♀");
     }
 }
