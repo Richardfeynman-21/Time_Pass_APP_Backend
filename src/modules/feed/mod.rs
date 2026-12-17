@@ -13,13 +13,14 @@ use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 use crate::{
+    cache::AuthorPatch,
     error::{AppError, AppResult},
     middleware::{anti_doxx::validate_no_doxx, auth::AuthUser},
     modules::notifications::enqueue_admin_alert,
     pagination::{clamp_limit, Cursor, PaginatedResponse},
     realtime::events::ServerEvent,
     state::AppState,
-    utils::{format_at_handle, format_duration_label, format_time_ago},
+    utils::{format_at_handle, format_duration_label, format_time_ago, resolve_public_avatar_emoji},
 };
 
 pub fn router() -> Router<AppState> {
@@ -65,6 +66,8 @@ pub struct FeedPostDto {
     pub kind: String,
     pub author_handle: String,
     pub author_badge: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar_emoji: Option<String>,
     pub gender_label: Option<String>,
     pub time_ago: String,
     pub title: String,
@@ -112,8 +115,10 @@ pub struct FeedPostRow {
     pub score: i32,
     pub comment_count: i32,
     pub created_at: DateTime<Utc>,
+    pub author_id: Uuid,
     pub author_handle: Option<String>,
     pub author_is_nitw: bool,
+    pub author_avatar_emoji: Option<String>,
     pub author_gender: Option<String>,
     pub user_vote_dir: i16,
     pub is_bookmarked: bool,
@@ -141,6 +146,39 @@ pub struct CachedFeedPage {
     pub poll_options: HashMap<Uuid, Vec<PollOptionDto>>,
 }
 
+impl CachedFeedPage {
+    pub fn has_author(&self, author_id: Uuid) -> bool {
+        self.rows.iter().any(|r| r.author_id == author_id)
+    }
+
+    pub fn apply_author_patch(&mut self, author_id: Uuid, patch: &AuthorPatch) {
+        for r in &mut self.rows {
+            if r.author_id != author_id {
+                continue;
+            }
+            if let Some(ref handle) = patch.handle {
+                r.author_handle = Some(handle.clone());
+            }
+            if let Some(ref gender) = patch.gender {
+                r.author_gender = Some(gender.clone());
+            }
+            if r.target_confession_id.is_some() {
+                if let Some(anon) = patch.anonymous_confession_mode {
+                    r.is_anon = anon;
+                    if anon {
+                        r.author_avatar_emoji = None;
+                    }
+                }
+            }
+            if !r.is_anon {
+                if let Some(ref emoji) = patch.avatar_emoji {
+                    r.author_avatar_emoji = Some(emoji.clone());
+                }
+            }
+        }
+    }
+}
+
 const FEED_CACHE_FETCH_LIMIT: i64 = 31;
 
 fn map_feed_post_row(
@@ -162,6 +200,7 @@ fn map_feed_post_row(
     } else {
         None
     };
+    let avatar_emoji = resolve_public_avatar_emoji(r.is_anon, r.author_avatar_emoji.as_deref());
     let gender_label = r
         .author_gender
         .as_deref()
@@ -187,6 +226,7 @@ fn map_feed_post_row(
         kind: r.kind.clone(),
         author_handle,
         author_badge,
+        avatar_emoji,
         gender_label,
         time_ago: format_time_ago(r.created_at),
         title: r.title.clone(),
@@ -353,7 +393,8 @@ async fn fetch_cached_feed_page(db: &PgPool, filter_key: &str) -> AppResult<Cach
                 '{}'::text[] AS clues,
                 p.poll_id, p.poll_question,
                 p.score, p.comment_count, p.created_at,
-                u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
+                p.author_id, u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
+                CASE WHEN p.is_anon THEN NULL ELSE u.avatar_emoji END AS author_avatar_emoji,
                 u.gender AS author_gender,
                 0::smallint AS user_vote_dir,
                 FALSE AS is_bookmarked,
@@ -392,7 +433,8 @@ async fn fetch_cached_feed_page(db: &PgPool, filter_key: &str) -> AppResult<Cach
                 END AS clues,
                 NULL::uuid AS poll_id, NULL::text AS poll_question,
                 c.score, c.guess_count AS comment_count, c.created_at,
-                u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
+                c.author_id, u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
+                CASE WHEN u.anonymous_confession_mode THEN NULL ELSE u.avatar_emoji END AS author_avatar_emoji,
                 u.gender AS author_gender,
                 0::smallint AS user_vote_dir,
                 FALSE AS is_bookmarked,
@@ -558,7 +600,7 @@ async fn get_feed(
             feed.voice_mask, feed.audio_duration_label, feed.waveform_bars,
             feed.target_confession_id, feed.clues, feed.poll_id, feed.poll_question,
             feed.score, feed.comment_count, feed.created_at,
-            feed.author_handle, feed.author_is_nitw, feed.author_gender,
+            feed.author_id, feed.author_handle, feed.author_is_nitw, feed.author_avatar_emoji, feed.author_gender,
             COALESCE(pv.direction, 0)::smallint AS user_vote_dir,
             COALESCE(pus.is_bookmarked, FALSE) AS is_bookmarked,
             feed.guess_count
@@ -571,7 +613,8 @@ async fn get_feed(
                 '{}'::text[] AS clues,
                 p.poll_id, p.poll_question,
                 p.score, p.comment_count, p.created_at,
-                u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
+                p.author_id, u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
+                CASE WHEN p.is_anon THEN NULL ELSE u.avatar_emoji END AS author_avatar_emoji,
                 u.gender AS author_gender,
                 NULL::int AS guess_count
             FROM posts p
@@ -608,7 +651,8 @@ async fn get_feed(
                 END AS clues,
                 NULL::uuid AS poll_id, NULL::text AS poll_question,
                 c.score, c.guess_count AS comment_count, c.created_at,
-                u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
+                c.author_id, u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
+                CASE WHEN u.anonymous_confession_mode THEN NULL ELSE u.avatar_emoji END AS author_avatar_emoji,
                 u.gender AS author_gender,
                 c.guess_count AS guess_count
             FROM confessions c
@@ -885,9 +929,10 @@ async fn create_post(
 
     let row = fetch_single_post_row(&state.db, auth.user_id, post_id).await?;
     let mut items = hydrate_feed_posts(&state.db, auth.user_id, vec![row]).await?;
-    let created = items
+    let mut created = items
         .pop()
         .ok_or_else(|| AppError::Internal("Created post disappeared".to_string()))?;
+    created.avatar_emoji = None;
 
     Ok((StatusCode::CREATED, Json(created)))
 }
@@ -1036,7 +1081,8 @@ pub async fn fetch_single_post_row(
             '{}'::text[] AS clues,
             p.poll_id, p.poll_question,
             p.score, p.comment_count, p.created_at,
-            u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
+            p.author_id, u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
+            CASE WHEN p.is_anon THEN NULL ELSE u.avatar_emoji END AS author_avatar_emoji,
             u.gender AS author_gender,
             COALESCE(pv.direction, 0)::smallint AS user_vote_dir,
             COALESCE(pus.is_bookmarked, FALSE) AS is_bookmarked,
@@ -1475,7 +1521,7 @@ async fn search_feed(
             feed.voice_mask, feed.audio_duration_label, feed.waveform_bars,
             feed.target_confession_id, feed.clues, feed.poll_id, feed.poll_question,
             feed.score, feed.comment_count, feed.created_at,
-            feed.author_handle, feed.author_is_nitw, feed.author_gender,
+            feed.author_id, feed.author_handle, feed.author_is_nitw, feed.author_avatar_emoji, feed.author_gender,
             COALESCE(pv.direction, 0)::smallint AS user_vote_dir,
             COALESCE(pus.is_bookmarked, FALSE) AS is_bookmarked,
             feed.guess_count
@@ -1488,7 +1534,8 @@ async fn search_feed(
                 '{}'::text[] AS clues,
                 p.poll_id, p.poll_question,
                 p.score, p.comment_count, p.created_at,
-                u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
+                p.author_id, u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
+                CASE WHEN p.is_anon THEN NULL ELSE u.avatar_emoji END AS author_avatar_emoji,
                 u.gender AS author_gender,
                 NULL::int AS guess_count
             FROM posts p
@@ -1527,7 +1574,8 @@ async fn search_feed(
                 END AS clues,
                 NULL::uuid AS poll_id, NULL::text AS poll_question,
                 c.score, c.guess_count AS comment_count, c.created_at,
-                u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
+                c.author_id, u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
+                CASE WHEN u.anonymous_confession_mode THEN NULL ELSE u.avatar_emoji END AS author_avatar_emoji,
                 u.gender AS author_gender,
                 c.guess_count AS guess_count
             FROM confessions c
@@ -1864,4 +1912,98 @@ async fn compute_trending_headline(db: &PgPool) -> AppResult<String> {
     .await?;
 
     Ok(top_title.unwrap_or_else(|| "Live Campus Chatter".to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_feed_row(is_anon: bool) -> FeedPostRow {
+        FeedPostRow {
+            id: Uuid::nil(),
+            kind: "standard".to_string(),
+            audience: "campus".to_string(),
+            is_anon,
+            title: "Hello".to_string(),
+            body: "World".to_string(),
+            tags: Vec::new(),
+            image_urls: Vec::new(),
+            audio_media_id: None,
+            audio_url: None,
+            voice_mask: None,
+            audio_duration_label: None,
+            waveform_bars: Vec::new(),
+            target_confession_id: None,
+            clues: Vec::new(),
+            poll_id: None,
+            poll_question: None,
+            score: 1,
+            comment_count: 0,
+            created_at: Utc::now(),
+            author_id: Uuid::from_u128(1),
+            author_handle: Some("alice".to_string()),
+            author_is_nitw: true,
+            author_avatar_emoji: Some("🦊".to_string()),
+            author_gender: None,
+            user_vote_dir: 0,
+            is_bookmarked: false,
+            guess_count: None,
+        }
+    }
+
+    #[test]
+    fn feed_post_dto_passes_avatar_emoji_only_when_not_anonymous() {
+        let public_dto = map_feed_post_row(&sample_feed_row(false), 0, false, None, None);
+        assert_eq!(public_dto.avatar_emoji.as_deref(), Some("🦊"));
+        let public_json = serde_json::to_value(&public_dto).unwrap();
+        assert_eq!(public_json["avatar_emoji"], "🦊");
+
+        let anon_dto = map_feed_post_row(&sample_feed_row(true), 0, false, None, None);
+        assert_eq!(anon_dto.avatar_emoji, None);
+        let anon_json = serde_json::to_value(&anon_dto).unwrap();
+        assert!(anon_json.get("avatar_emoji").is_none());
+    }
+
+    #[test]
+    fn cached_feed_page_patches_only_target_author_and_preserves_anon_privacy() {
+        let target_author = Uuid::from_u128(1);
+        let other_author = Uuid::from_u128(2);
+
+        let public_row = sample_feed_row(false);
+        let mut anon_row = sample_feed_row(true);
+        anon_row.id = Uuid::from_u128(10);
+        anon_row.author_avatar_emoji = None;
+
+        let mut other_row = sample_feed_row(false);
+        other_row.id = Uuid::from_u128(20);
+        other_row.author_id = other_author;
+
+        let mut page = CachedFeedPage {
+            trending_headline: "Hot".to_string(),
+            rows: vec![public_row, anon_row, other_row],
+            poll_options: HashMap::new(),
+        };
+
+        assert!(page.has_author(target_author));
+        assert!(!page.has_author(Uuid::from_u128(99)));
+
+        page.apply_author_patch(
+            target_author,
+            &AuthorPatch {
+                handle: Some("alice_new".to_string()),
+                avatar_emoji: Some("🚀".to_string()),
+                gender: Some("Female".to_string()),
+                anonymous_confession_mode: None,
+            },
+        );
+
+        assert_eq!(page.rows[0].author_handle.as_deref(), Some("alice_new"));
+        assert_eq!(page.rows[0].author_avatar_emoji.as_deref(), Some("🚀"));
+        assert_eq!(page.rows[0].author_gender.as_deref(), Some("Female"));
+        // Anonymous post never leaks avatar_emoji.
+        assert_eq!(page.rows[1].author_avatar_emoji, None);
+        // Other author's row stays untouched.
+        assert_eq!(page.rows[2].author_handle.as_deref(), Some("alice"));
+        assert_eq!(page.rows[2].author_avatar_emoji.as_deref(), Some("🦊"));
+    }
 }

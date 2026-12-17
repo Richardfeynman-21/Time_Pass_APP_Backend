@@ -21,7 +21,7 @@ use crate::{
     },
     realtime::events::ServerEvent,
     state::AppState,
-    utils::{format_at_handle, format_time_ago},
+    utils::{format_at_handle, format_time_ago, resolve_public_avatar_emoji},
 };
 
 pub fn router() -> Router<AppState> {
@@ -40,6 +40,8 @@ pub struct ThreadCommentDto {
     pub is_op: bool,
     pub author_meta: Option<String>,
     pub badge_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar_emoji: Option<String>,
     pub body: String,
     pub score: i32,
     pub is_upvoted: bool,
@@ -54,6 +56,8 @@ struct ThreadDetailDto {
     author_handle: String,
     author_meta: String,
     author_badge: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    avatar_emoji: Option<String>,
     zone_label: Option<String>,
     title: String,
     body: String,
@@ -85,6 +89,7 @@ struct CommentRow {
     created_at: DateTime<Utc>,
     author_handle: Option<String>,
     author_is_nitw: bool,
+    author_avatar_emoji: Option<String>,
     is_upvoted: bool,
 }
 
@@ -138,6 +143,7 @@ async fn get_thread_detail(
         SELECT
             c.id, c.author_id, c.parent_comment_id, c.body, c.score, c.created_at,
             u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
+            u.avatar_emoji AS author_avatar_emoji,
             EXISTS(SELECT 1 FROM comment_votes cv WHERE cv.comment_id = c.id AND cv.user_id = $2) AS is_upvoted
         FROM comments c
         JOIN users u ON u.id = c.author_id
@@ -157,6 +163,7 @@ async fn get_thread_detail(
         author_handle: post.author_handle,
         author_meta: post.time_ago,
         author_badge: post.author_badge,
+        avatar_emoji: post.avatar_emoji,
         zone_label: None,
         title: post.title,
         body: post.body,
@@ -202,6 +209,8 @@ fn build_comment_tree(
         } else {
             None
         };
+        let avatar_emoji =
+            resolve_public_avatar_emoji(post_is_anon && is_op, row.author_avatar_emoji.as_deref());
         let age_minutes = now
             .signed_duration_since(row.created_at)
             .num_minutes()
@@ -212,6 +221,7 @@ fn build_comment_tree(
             is_op,
             author_meta: Some(format_time_ago(row.created_at)),
             badge_label,
+            avatar_emoji,
             body: row.body,
             score: row.score,
             is_upvoted: row.is_upvoted,
@@ -420,6 +430,7 @@ async fn create_comment(
                 is_op,
                 author_meta: Some("Just now".to_string()),
                 badge_label: if is_op { Some("OP".to_string()) } else { None },
+                avatar_emoji: None,
                 body: body.to_string(),
                 score: 1,
                 is_upvoted: true,

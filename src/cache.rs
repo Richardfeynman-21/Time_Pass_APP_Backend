@@ -7,6 +7,7 @@ use std::{
 };
 
 use tokio::sync::Mutex;
+use uuid::Uuid;
 
 use crate::{
     error::AppResult,
@@ -15,6 +16,14 @@ use crate::{
         feed::{CachedFeedPage, DiscoveryResponse},
     },
 };
+
+#[derive(Debug, Default, Clone)]
+pub struct AuthorPatch {
+    pub handle: Option<String>,
+    pub avatar_emoji: Option<String>,
+    pub gender: Option<String>,
+    pub anonymous_confession_mode: Option<bool>,
+}
 
 struct CacheEntry<T> {
     value: Arc<T>,
@@ -81,6 +90,27 @@ impl<T> CacheSlot<T> {
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
         *guard = None;
     }
+
+    /// Patches the cached value in place when present, fresh, and `has_match` holds.
+    /// Avoids cloning or invalidating the cache when the target entity is not in the slot.
+    pub fn update_if_present<P, F>(&self, has_match: P, apply: F) -> bool
+    where
+        T: Clone,
+        P: Fn(&T) -> bool,
+        F: FnOnce(&mut T),
+    {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let Some(entry) = guard.as_mut() else {
+            return false;
+        };
+        if entry.stored_at.elapsed() >= self.ttl || !has_match(&entry.value) {
+            return false;
+        }
+        let mut updated = (*entry.value).clone();
+        apply(&mut updated);
+        entry.value = Arc::new(updated);
+        true
+    }
 }
 
 /// Fixed-size in-process hot cache for high-traffic read endpoints.
@@ -134,6 +164,20 @@ impl HotCache {
         self.invalidate_feeds();
         self.invalidate_discovery();
         self.invalidate_confessions();
+    }
+
+    /// Updates cached Page-1 entries for a single author in RAM instead of dropping the whole cache.
+    pub fn patch_author(&self, author_id: Uuid, patch: &AuthorPatch) {
+        for slot in &self.feeds {
+            slot.update_if_present(
+                |page| page.has_author(author_id),
+                |page| page.apply_author_patch(author_id, patch),
+            );
+        }
+        self.confessions.update_if_present(
+            |page| page.has_author(author_id),
+            |page| page.apply_author_patch(author_id, patch),
+        );
     }
 }
 
@@ -201,5 +245,50 @@ mod tests {
 
         assert_eq!(*v1, 42);
         assert!(slot.get_if_fresh().is_none());
+    }
+
+    #[tokio::test]
+    async fn update_if_present_patches_matching_cache_without_reload() {
+        let slot = CacheSlot::new(Duration::from_secs(30));
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        // Empty cache is a no-op.
+        assert!(!slot.update_if_present(|v: &Vec<i32>| v.contains(&1), |v| v[0] = 99));
+
+        let c = calls.clone();
+        let initial = slot
+            .get_or_load(|| async move {
+                c.fetch_add(1, Ordering::SeqCst);
+                Ok(vec![1, 2, 3])
+            })
+            .await
+            .unwrap();
+        assert_eq!(*initial, vec![1, 2, 3]);
+
+        // Non-matching predicate skips cloning and keeps the same Arc allocation.
+        assert!(!slot.update_if_present(|v| v.contains(&999), |v| v[0] = 42));
+        let c2 = calls.clone();
+        let hit_same = slot
+            .get_or_load(|| async move {
+                c2.fetch_add(1, Ordering::SeqCst);
+                Ok(vec![0])
+            })
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&initial, &hit_same));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Matching predicate patches in place without triggering a reload.
+        assert!(slot.update_if_present(|v| v.contains(&2), |v| v[1] = 20));
+        let c3 = calls.clone();
+        let hit_patched = slot
+            .get_or_load(|| async move {
+                c3.fetch_add(1, Ordering::SeqCst);
+                Ok(vec![0])
+            })
+            .await
+            .unwrap();
+        assert_eq!(*hit_patched, vec![1, 20, 3]);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }

@@ -11,6 +11,7 @@ use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 use crate::{
+    cache::AuthorPatch,
     error::{AppError, AppResult},
     middleware::auth::AdminUser,
     modules::admin::record_audit_log,
@@ -379,8 +380,13 @@ async fn set_user_gender(
         return Err(AppError::NotFound("User not found.".to_string()));
     }
 
-    state.hot_cache.invalidate_feeds();
-    state.hot_cache.invalidate_confessions();
+    state.hot_cache.patch_author(
+        user_id,
+        &AuthorPatch {
+            gender: Some(normalized.to_string()),
+            ..Default::default()
+        },
+    );
 
     record_audit_log(
         &state.db,

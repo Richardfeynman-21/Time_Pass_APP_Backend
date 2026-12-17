@@ -13,6 +13,7 @@ use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 use crate::{
+    cache::AuthorPatch,
     error::{AppError, AppResult},
     middleware::{anti_doxx::validate_no_doxx, auth::AuthUser},
     modules::{
@@ -21,7 +22,7 @@ use crate::{
     },
     pagination::{clamp_limit, Cursor, PaginatedResponse},
     state::AppState,
-    utils::{format_at_handle, format_time_ago},
+    utils::{format_at_handle, format_time_ago, resolve_public_avatar_emoji},
 };
 
 pub fn router() -> Router<AppState> {
@@ -47,6 +48,8 @@ pub struct ConfessionItemDto {
     pub id: Uuid,
     pub number: i32,
     pub author_handle: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar_emoji: Option<String>,
     pub gender_label: String,
     pub time_ago: String,
     pub body: String,
@@ -72,7 +75,9 @@ pub struct ConfessionRow {
     guess_count: i32,
     is_featured: bool,
     created_at: DateTime<Utc>,
+    author_id: Uuid,
     author_handle: Option<String>,
+    author_avatar_emoji: Option<String>,
     author_gender: Option<String>,
     author_is_nitw: bool,
     anonymous_confession_mode: bool,
@@ -96,6 +101,38 @@ pub struct CachedConfessionEntry {
 #[derive(Debug, Clone)]
 pub struct CachedConfessionsPage {
     pub entries: Vec<CachedConfessionEntry>,
+}
+
+impl CachedConfessionsPage {
+    pub fn has_author(&self, author_id: Uuid) -> bool {
+        self.entries.iter().any(|e| e.row.author_id == author_id)
+    }
+
+    pub fn apply_author_patch(&mut self, author_id: Uuid, patch: &AuthorPatch) {
+        for entry in &mut self.entries {
+            let r = &mut entry.row;
+            if r.author_id != author_id {
+                continue;
+            }
+            if let Some(ref handle) = patch.handle {
+                r.author_handle = Some(handle.clone());
+            }
+            if let Some(ref gender) = patch.gender {
+                r.author_gender = Some(gender.clone());
+            }
+            if let Some(anon) = patch.anonymous_confession_mode {
+                r.anonymous_confession_mode = anon;
+                if anon {
+                    r.author_avatar_emoji = None;
+                }
+            }
+            if !r.anonymous_confession_mode {
+                if let Some(ref emoji) = patch.avatar_emoji {
+                    r.author_avatar_emoji = Some(emoji.clone());
+                }
+            }
+        }
+    }
 }
 
 const CONFESSIONS_CACHE_FETCH_LIMIT: i64 = 21;
@@ -156,7 +193,9 @@ async fn fetch_confessions_page_1(db: &PgPool) -> AppResult<CachedConfessionsPag
             c.id, c.number, c.body, c.first_letter_clue, c.branch_clue,
             c.custom_clues, c.post_without_clues, c.score, c.guess_count,
             c.is_featured, c.created_at,
-            u.handle AS author_handle, u.gender AS author_gender,
+            c.author_id, u.handle AS author_handle,
+            CASE WHEN u.anonymous_confession_mode THEN NULL ELSE u.avatar_emoji END AS author_avatar_emoji,
+            u.gender AS author_gender,
             u.is_nitw_student AS author_is_nitw, u.anonymous_confession_mode
         FROM confessions c
         JOIN users u ON u.id = c.author_id
@@ -237,7 +276,9 @@ async fn list_confessions(
             c.id, c.number, c.body, c.first_letter_clue, c.branch_clue,
             c.custom_clues, c.post_without_clues, c.score, c.guess_count,
             c.is_featured, c.created_at,
-            u.handle AS author_handle, u.gender AS author_gender,
+            c.author_id, u.handle AS author_handle,
+            CASE WHEN u.anonymous_confession_mode THEN NULL ELSE u.avatar_emoji END AS author_avatar_emoji,
+            u.gender AS author_gender,
             u.is_nitw_student AS author_is_nitw, u.anonymous_confession_mode
         FROM confessions c
         JOIN users u ON u.id = c.author_id
@@ -302,7 +343,9 @@ async fn get_confession(
             c.id, c.number, c.body, c.first_letter_clue, c.branch_clue,
             c.custom_clues, c.post_without_clues, c.score, c.guess_count,
             c.is_featured, c.created_at,
-            u.handle AS author_handle, u.gender AS author_gender,
+            c.author_id, u.handle AS author_handle,
+            CASE WHEN u.anonymous_confession_mode THEN NULL ELSE u.avatar_emoji END AS author_avatar_emoji,
+            u.gender AS author_gender,
             u.is_nitw_student AS author_is_nitw, u.anonymous_confession_mode
         FROM confessions c
         JOIN users u ON u.id = c.author_id
@@ -448,7 +491,9 @@ async fn create_confession(
             c.id, c.number, c.body, c.first_letter_clue, c.branch_clue,
             c.custom_clues, c.post_without_clues, c.score, c.guess_count,
             c.is_featured, c.created_at,
-            u.handle AS author_handle, u.gender AS author_gender,
+            c.author_id, u.handle AS author_handle,
+            CASE WHEN u.anonymous_confession_mode THEN NULL ELSE u.avatar_emoji END AS author_avatar_emoji,
+            u.gender AS author_gender,
             u.is_nitw_student AS author_is_nitw, u.anonymous_confession_mode
         FROM confessions c
         JOIN users u ON u.id = c.author_id
@@ -475,6 +520,7 @@ async fn create_confession(
         } else {
             None
         },
+        avatar_emoji: None,
         gender_label: conf_row
             .author_gender
             .as_deref()
@@ -505,10 +551,13 @@ async fn create_confession(
         poll: None,
     };
 
+    let mut confession = map_confession_dto(conf_row, Vec::new());
+    confession.avatar_emoji = None;
+
     Ok((
         StatusCode::CREATED,
         Json(CreateConfessionResponse {
-            confession: map_confession_dto(conf_row, Vec::new()),
+            confession,
             feed_post,
         }),
     ))
@@ -749,6 +798,10 @@ fn map_confession_dto(r: ConfessionRow, guesses: Vec<ConfessionGuessDto>) -> Con
     } else {
         format_at_handle(r.author_handle.as_deref())
     };
+    let avatar_emoji = resolve_public_avatar_emoji(
+        r.anonymous_confession_mode,
+        r.author_avatar_emoji.as_deref(),
+    );
     let gender_label = r
         .author_gender
         .as_deref()
@@ -760,6 +813,7 @@ fn map_confession_dto(r: ConfessionRow, guesses: Vec<ConfessionGuessDto>) -> Con
         id: r.id,
         number: r.number,
         author_handle,
+        avatar_emoji,
         gender_label,
         time_ago: format_time_ago(r.created_at),
         body: r.body,
@@ -770,5 +824,92 @@ fn map_confession_dto(r: ConfessionRow, guesses: Vec<ConfessionGuessDto>) -> Con
         guess_count: r.guess_count,
         guesses,
         is_featured: r.is_featured,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_confessions_page_patches_target_author_and_anon_mode() {
+        let author = Uuid::from_u128(1);
+        let other = Uuid::from_u128(2);
+
+        let mut page = CachedConfessionsPage {
+            entries: vec![
+                CachedConfessionEntry {
+                    row: ConfessionRow {
+                        id: Uuid::from_u128(10),
+                        number: 1,
+                        body: "Confession 1".to_string(),
+                        first_letter_clue: None,
+                        branch_clue: None,
+                        custom_clues: None,
+                        post_without_clues: true,
+                        score: 0,
+                        guess_count: 0,
+                        is_featured: true,
+                        created_at: Utc::now(),
+                        author_id: author,
+                        author_handle: Some("alice".to_string()),
+                        author_avatar_emoji: None,
+                        author_gender: None,
+                        author_is_nitw: true,
+                        anonymous_confession_mode: true,
+                    },
+                    guesses: Vec::new(),
+                },
+                CachedConfessionEntry {
+                    row: ConfessionRow {
+                        id: Uuid::from_u128(20),
+                        number: 2,
+                        body: "Confession 2".to_string(),
+                        first_letter_clue: None,
+                        branch_clue: None,
+                        custom_clues: None,
+                        post_without_clues: true,
+                        score: 0,
+                        guess_count: 0,
+                        is_featured: false,
+                        created_at: Utc::now(),
+                        author_id: other,
+                        author_handle: Some("bob".to_string()),
+                        author_avatar_emoji: Some("🐻".to_string()),
+                        author_gender: Some("Male".to_string()),
+                        author_is_nitw: true,
+                        anonymous_confession_mode: false,
+                    },
+                    guesses: Vec::new(),
+                },
+            ],
+        };
+
+        // Turning anonymous mode OFF exposes avatar_emoji & handle; other user stays unchanged.
+        page.apply_author_patch(
+            author,
+            &AuthorPatch {
+                handle: Some("alice_2".to_string()),
+                avatar_emoji: Some("🌙".to_string()),
+                gender: Some("Female".to_string()),
+                anonymous_confession_mode: Some(false),
+            },
+        );
+        assert!(!page.entries[0].row.anonymous_confession_mode);
+        assert_eq!(page.entries[0].row.author_avatar_emoji.as_deref(), Some("🌙"));
+        assert_eq!(page.entries[0].row.author_handle.as_deref(), Some("alice_2"));
+        assert_eq!(page.entries[1].row.author_avatar_emoji.as_deref(), Some("🐻"));
+
+        // Turning anonymous mode ON clears cached avatar_emoji.
+        page.apply_author_patch(
+            author,
+            &AuthorPatch {
+                avatar_emoji: Some("🌙".to_string()),
+                anonymous_confession_mode: Some(true),
+                ..Default::default()
+            },
+        );
+        assert!(page.entries[0].row.anonymous_confession_mode);
+        assert_eq!(page.entries[0].row.author_avatar_emoji, None);
     }
 }

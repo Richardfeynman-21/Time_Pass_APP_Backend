@@ -13,6 +13,7 @@ use sqlx::FromRow;
 use uuid::Uuid;
 
 use crate::{
+    cache::AuthorPatch,
     error::{AppError, AppResult},
     middleware::auth::AuthUser,
     modules::{
@@ -311,9 +312,19 @@ async fn patch_my_profile(
         )
         .bind(auth.user_id)
         .bind(bio)
-        .bind(avatar_emoji)
+        .bind(&avatar_emoji)
         .execute(&state.db)
         .await?;
+
+        if avatar_emoji.is_some() {
+            state.hot_cache.patch_author(
+                auth.user_id,
+                &AuthorPatch {
+                    avatar_emoji,
+                    ..Default::default()
+                },
+            );
+        }
     }
 
     let profile = fetch_user_profile(&state.db, auth.user_id).await?;
@@ -364,8 +375,13 @@ async fn patch_my_handle(
         .execute(&state.db)
         .await?;
 
-    state.hot_cache.invalidate_feeds();
-    state.hot_cache.invalidate_confessions();
+    state.hot_cache.patch_author(
+        auth.user_id,
+        &AuthorPatch {
+            handle: Some(cleaned.clone()),
+            ..Default::default()
+        },
+    );
 
     Ok(Json(PatchHandleResponse { handle: cleaned }))
 }
@@ -530,8 +546,13 @@ async fn patch_my_about(
     .await?;
 
     if gender.is_some() {
-        state.hot_cache.invalidate_feeds();
-        state.hot_cache.invalidate_confessions();
+        state.hot_cache.patch_author(
+            auth.user_id,
+            &AuthorPatch {
+                gender: gender.map(ToString::to_string),
+                ..Default::default()
+            },
+        );
     }
 
     let profile = fetch_user_profile(&state.db, auth.user_id).await?;
@@ -578,9 +599,15 @@ async fn patch_my_privacy(
     .execute(&state.db)
     .await?;
 
-    state.hot_cache.invalidate_confessions();
-
     let profile = fetch_user_profile(&state.db, auth.user_id).await?;
+    state.hot_cache.patch_author(
+        auth.user_id,
+        &AuthorPatch {
+            avatar_emoji: Some(profile.avatar_emoji.clone()),
+            anonymous_confession_mode: Some(req.anonymous_confession_mode),
+            ..Default::default()
+        },
+    );
     Ok(Json(profile))
 }
 

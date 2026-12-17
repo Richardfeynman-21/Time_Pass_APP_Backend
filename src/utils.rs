@@ -23,6 +23,16 @@ pub fn format_at_handle(handle: Option<&str>) -> String {
     }
 }
 
+pub fn resolve_public_avatar_emoji(is_anon: bool, raw: Option<&str>) -> Option<String> {
+    if is_anon {
+        None
+    } else {
+        raw.map(str::trim)
+            .filter(|e| !e.is_empty())
+            .map(str::to_string)
+    }
+}
+
 pub fn compute_initials(handle: &str) -> String {
     let cleaned = handle.trim().trim_start_matches('@');
     if cleaned.is_empty() {
@@ -101,5 +111,17 @@ mod tests {
             "23B1004"
         );
         assert_eq!(extract_roll_no_from_email("ab@student.nitw.ac.in"), "");
+    }
+
+    #[test]
+    fn resolves_public_avatar_emoji_with_anon_masking() {
+        use super::resolve_public_avatar_emoji;
+        assert_eq!(resolve_public_avatar_emoji(true, Some("☕")), None);
+        assert_eq!(resolve_public_avatar_emoji(false, Some("  ")), None);
+        assert_eq!(resolve_public_avatar_emoji(false, None), None);
+        assert_eq!(
+            resolve_public_avatar_emoji(false, Some(" 🌙 ")),
+            Some("🌙".to_string())
+        );
     }
 }

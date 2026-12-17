@@ -19,6 +19,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::{
+    cache::AuthorPatch,
     error::{AppError, AppResult},
     middleware::auth::{
         generate_refresh_token, hash_refresh_token, mint_access_token, AuthUser,
@@ -655,8 +656,13 @@ async fn get_me(auth: AuthUser, State(state): State<AppState>) -> AppResult<Json
             .execute(&state.db)
             .await;
             user.gender = Some(resolved.to_string());
-            state.hot_cache.invalidate_feeds();
-            state.hot_cache.invalidate_confessions();
+            state.hot_cache.patch_author(
+                user.id,
+                &AuthorPatch {
+                    gender: Some(resolved.to_string()),
+                    ..Default::default()
+                },
+            );
         }
     }
 
