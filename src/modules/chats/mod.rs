@@ -44,8 +44,15 @@ pub fn router() -> Router<AppState> {
             "/chats/{chat_id}/messages/{message_id}/forward",
             post(forward_message),
         )
+        .route("/chats/{chat_id}/reveal", post(request_reveal))
         .route("/chats/{chat_id}/mute", patch(mute_chat))
         .route("/chats/{chat_id}/report", post(report_chat))
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RevealedIdentityDto {
+    pub real_name: String,
+    pub roll_no: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,6 +87,8 @@ pub struct ChatConversationDto {
     pub unread_count: i64,
     pub is_read_receipt_shown: bool,
     pub is_muted: bool,
+    pub reveal_status: &'static str,
+    pub revealed_identity: Option<RevealedIdentityDto>,
     pub messages: Vec<ChatMessageDto>,
     pub next_messages_cursor: Option<String>,
     pub last_message_preview: Option<String>,
@@ -91,6 +100,8 @@ struct ConversationRow {
     id: Uuid,
     user_low_id: Uuid,
     user_high_id: Uuid,
+    user_low_revealed: bool,
+    user_high_revealed: bool,
     user_low_muted: bool,
     user_high_muted: bool,
     user_low_last_read_at: Option<DateTime<Utc>>,
@@ -102,6 +113,8 @@ struct ConversationRow {
     peer_handle: Option<String>,
     peer_emoji: String,
     peer_is_verified: bool,
+    revealed_real_name: Option<String>,
+    revealed_roll_no: Option<String>,
     unread_count: i64,
 }
 
@@ -148,20 +161,24 @@ async fn list_chats(
     };
 
     let filter = match q.filter.as_str() {
-        "expiring" => "expiring",
+        "mutualReveals" | "expiring" => q.filter.as_str(),
         _ => "all",
     };
 
+    // CRITICAL PII GATE: real_name and roll_no are NULLed in SQL unless BOTH flags are TRUE.
     let rows: Vec<ConversationRow> = sqlx::query_as(
         r#"
         SELECT
             c.id, c.user_low_id, c.user_high_id,
+            c.user_low_revealed, c.user_high_revealed,
             c.user_low_muted, c.user_high_muted,
             c.user_low_last_read_at, c.user_high_last_read_at,
             c.is_expiring, c.expires_at, c.last_message_at, c.last_message_preview,
             u.handle AS peer_handle,
             u.avatar_emoji AS peer_emoji,
             u.is_nitw_student AS peer_is_verified,
+            CASE WHEN c.user_low_revealed AND c.user_high_revealed THEN u.real_name ELSE NULL END AS revealed_real_name,
+            CASE WHEN c.user_low_revealed AND c.user_high_revealed THEN u.roll_no ELSE NULL END AS revealed_roll_no,
             (
                 SELECT COUNT(*)::bigint
                 FROM messages m
@@ -182,6 +199,7 @@ async fn list_chats(
         )
         AND (
             $2 = 'all'
+            OR ($2 = 'mutualReveals' AND c.user_low_revealed AND c.user_high_revealed)
             OR ($2 = 'expiring' AND c.is_expiring)
         )
         AND (NOT $3 OR (c.last_message_at, c.id) < ($4, $5))
@@ -252,12 +270,15 @@ pub async fn fetch_conversation_dto(
         r#"
         SELECT
             c.id, c.user_low_id, c.user_high_id,
+            c.user_low_revealed, c.user_high_revealed,
             c.user_low_muted, c.user_high_muted,
             c.user_low_last_read_at, c.user_high_last_read_at,
             c.is_expiring, c.expires_at, c.last_message_at, c.last_message_preview,
             u.handle AS peer_handle,
             u.avatar_emoji AS peer_emoji,
             u.is_nitw_student AS peer_is_verified,
+            CASE WHEN c.user_low_revealed AND c.user_high_revealed THEN u.real_name ELSE NULL END AS revealed_real_name,
+            CASE WHEN c.user_low_revealed AND c.user_high_revealed THEN u.roll_no ELSE NULL END AS revealed_roll_no,
             (
                 SELECT COUNT(*)::bigint
                 FROM messages m
@@ -288,8 +309,31 @@ pub async fn fetch_conversation_dto(
     Ok(map_conversation_dto(row, caller_id))
 }
 
+fn compute_reveal_status(self_revealed: bool, peer_revealed: bool) -> &'static str {
+    match (self_revealed, peer_revealed) {
+        (true, true) => "mutuallyRevealed",
+        (true, false) => "selfRequested",
+        (false, true) => "peerRequested",
+        (false, false) => "anonymous",
+    }
+}
+
 fn map_conversation_dto(r: ConversationRow, caller_id: Uuid) -> ChatConversationDto {
     let caller_is_low = r.user_low_id == caller_id;
+    let (self_revealed, peer_revealed) = if caller_is_low {
+        (r.user_low_revealed, r.user_high_revealed)
+    } else {
+        (r.user_high_revealed, r.user_low_revealed)
+    };
+    let reveal_status = compute_reveal_status(self_revealed, peer_revealed);
+    let revealed_identity = if reveal_status == "mutuallyRevealed" {
+        r.revealed_real_name.map(|real_name| RevealedIdentityDto {
+            real_name,
+            roll_no: r.revealed_roll_no.unwrap_or_default(),
+        })
+    } else {
+        None
+    };
 
     let is_muted = if caller_is_low {
         r.user_low_muted
@@ -322,6 +366,8 @@ fn map_conversation_dto(r: ConversationRow, caller_id: Uuid) -> ChatConversation
         unread_count: r.unread_count,
         is_read_receipt_shown,
         is_muted,
+        reveal_status,
+        revealed_identity,
         messages: Vec::new(),
         next_messages_cursor: None,
         last_message_preview: r.last_message_preview,
@@ -1102,6 +1148,254 @@ async fn forward_message(
     Ok((StatusCode::CREATED, Json(outbound)))
 }
 
+#[derive(Debug, Deserialize)]
+struct RevealRequest {
+    #[serde(default = "default_true")]
+    accept: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Serialize)]
+struct RevealResponse {
+    reveal_status: &'static str,
+    revealed_identity: Option<RevealedIdentityDto>,
+    system_message: Option<ChatMessageDto>,
+}
+
+#[derive(Debug, FromRow)]
+struct RevealConvRow {
+    user_low_id: Uuid,
+    user_high_id: Uuid,
+    user_low_revealed: bool,
+    user_high_revealed: bool,
+    user_low_muted: bool,
+    user_high_muted: bool,
+}
+
+async fn request_reveal(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(chat_id): Path<Uuid>,
+    Json(req): Json<RevealRequest>,
+) -> AppResult<Json<RevealResponse>> {
+    if !req.accept {
+        return Err(AppError::validation_field(
+            "accept",
+            "accept must be true to consent to mutual reveal.",
+        ));
+    }
+
+    let mut tx = state.db.begin().await?;
+
+    let conv: Option<RevealConvRow> = sqlx::query_as(
+        r#"
+        SELECT user_low_id, user_high_id, user_low_revealed, user_high_revealed, user_low_muted, user_high_muted
+        FROM conversations
+        WHERE id = $1
+          AND (
+              (user_low_id = $2 AND NOT user_low_deleted)
+              OR
+              (user_high_id = $2 AND NOT user_high_deleted)
+          )
+        FOR UPDATE
+        "#,
+    )
+    .bind(chat_id)
+    .bind(auth.user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some(mut conv) = conv else {
+        return Err(AppError::NotFound("Conversation not found.".to_string()));
+    };
+
+    let caller_is_low = auth.user_id == conv.user_low_id;
+    let peer_id = if caller_is_low {
+        conv.user_high_id
+    } else {
+        conv.user_low_id
+    };
+    let peer_muted = if caller_is_low {
+        conv.user_high_muted
+    } else {
+        conv.user_low_muted
+    };
+
+    let already_self_revealed = if caller_is_low {
+        conv.user_low_revealed
+    } else {
+        conv.user_high_revealed
+    };
+
+    if already_self_revealed {
+        let mutually_revealed = conv.user_low_revealed && conv.user_high_revealed;
+        let caller_status = compute_reveal_status(true, mutually_revealed);
+        let caller_revealed_identity = if mutually_revealed {
+            let (real_name, roll_no): (String, String) =
+                sqlx::query_as("SELECT real_name, roll_no FROM users WHERE id = $1")
+                    .bind(peer_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            Some(RevealedIdentityDto { real_name, roll_no })
+        } else {
+            None
+        };
+
+        tx.commit().await?;
+        return Ok(Json(RevealResponse {
+            reveal_status: caller_status,
+            revealed_identity: caller_revealed_identity,
+            system_message: None,
+        }));
+    }
+
+    if caller_is_low {
+        conv.user_low_revealed = true;
+        sqlx::query("UPDATE conversations SET user_low_revealed = TRUE WHERE id = $1")
+            .bind(chat_id)
+            .execute(&mut *tx)
+            .await?;
+    } else {
+        conv.user_high_revealed = true;
+        sqlx::query("UPDATE conversations SET user_high_revealed = TRUE WHERE id = $1")
+            .bind(chat_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+
+    let mutually_revealed = conv.user_low_revealed && conv.user_high_revealed;
+    let notice_text = if mutually_revealed {
+        "Mutual Reveal complete! You can now see each other's verified campus identity."
+    } else {
+        "Identity reveal requested. Waiting for mutual confirmation."
+    };
+
+    let (sys_msg_id, sys_created_at): (Uuid, DateTime<Utc>) = sqlx::query_as(
+        r#"
+        INSERT INTO messages (conversation_id, sender_id, text, is_system_notice)
+        VALUES ($1, NULL, $2, TRUE)
+        RETURNING id, created_at
+        "#,
+    )
+    .bind(chat_id)
+    .bind(notice_text)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        UPDATE conversations
+        SET last_message_at = NOW(),
+            last_message_preview = $2,
+            user_low_deleted = FALSE,
+            user_high_deleted = FALSE
+        WHERE id = $1
+        "#,
+    )
+    .bind(chat_id)
+    .bind(notice_text)
+    .execute(&mut *tx)
+    .await?;
+
+    let mut caller_revealed_identity: Option<RevealedIdentityDto> = None;
+    let mut peer_revealed_identity: Option<RevealedIdentityDto> = None;
+
+    if mutually_revealed {
+        let (peer_name, peer_roll): (String, String) =
+            sqlx::query_as("SELECT real_name, roll_no FROM users WHERE id = $1")
+                .bind(peer_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        caller_revealed_identity = Some(RevealedIdentityDto {
+            real_name: peer_name,
+            roll_no: peer_roll,
+        });
+
+        let (caller_name, caller_roll): (String, String) =
+            sqlx::query_as("SELECT real_name, roll_no FROM users WHERE id = $1")
+                .bind(auth.user_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        peer_revealed_identity = Some(RevealedIdentityDto {
+            real_name: caller_name,
+            roll_no: caller_roll,
+        });
+    }
+
+    tx.commit().await?;
+
+    let sys_msg = ChatMessageDto {
+        id: sys_msg_id,
+        sender_label: "System".to_string(),
+        is_outbound: false,
+        text: notice_text.to_string(),
+        timestamp_label: sys_created_at.format("%H:%M").to_string(),
+        is_system_notice: true,
+        reply_to_message_id: None,
+        reply_preview_text: None,
+        media_url: None,
+        audio_url: None,
+        audio_duration_label: None,
+        reactions: HashMap::new(),
+        my_reaction: None,
+    };
+
+    let caller_status = compute_reveal_status(true, mutually_revealed);
+    let peer_status = compute_reveal_status(mutually_revealed, true);
+
+    state.ws_hub.send_to_user(
+        peer_id,
+        ServerEvent::new(
+            "chat.reveal.updated",
+            json!({
+                "chat_id": chat_id,
+                "reveal_status": peer_status,
+                "revealed_identity": peer_revealed_identity,
+                "system_message": sys_msg,
+            }),
+        ),
+    );
+
+    if !peer_muted {
+        let (title, body) = if mutually_revealed {
+            (
+                "Mutual Reveal Unlocked!".to_string(),
+                "You and your match mutually revealed your verified campus identities.".to_string(),
+            )
+        } else {
+            (
+                "Mutual Reveal Request".to_string(),
+                "Your match wants to mutually reveal identities.".to_string(),
+            )
+        };
+        let _ = enqueue_fcm_push(
+            &state.db,
+            &state.notif_notify,
+            FcmPushRequest {
+                recipient_user_id: peer_id,
+                category: "mutual_reveal".to_string(),
+                channel_id: "messages".to_string(),
+                title,
+                body,
+                route: format!("/messages/{chat_id}"),
+                entity_id: Some(chat_id.to_string()),
+                chat_id: Some(chat_id.to_string()),
+                run_at: None,
+            },
+        )
+        .await;
+    }
+
+    Ok(Json(RevealResponse {
+        reveal_status: caller_status,
+        revealed_identity: caller_revealed_identity,
+        system_message: Some(sys_msg),
+    }))
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 struct MuteChatPayload {
     is_muted: bool,
@@ -1330,5 +1624,12 @@ mod tests {
             serde_json::from_value(json!({ "target_chat_id": target_id })).unwrap();
         assert_eq!(fwd_req.target_chat_id, target_id);
         assert!(fwd_req.client_nonce.is_none());
+
+        let reveal_default: RevealRequest = serde_json::from_str("{}").unwrap();
+        assert!(reveal_default.accept);
+        assert_eq!(compute_reveal_status(false, false), "anonymous");
+        assert_eq!(compute_reveal_status(true, false), "selfRequested");
+        assert_eq!(compute_reveal_status(false, true), "peerRequested");
+        assert_eq!(compute_reveal_status(true, true), "mutuallyRevealed");
     }
 }

@@ -23,7 +23,7 @@
 - **Cursor Pagination:** Opaque base64-encoded keyset cursors (`?cursor=...&limit=...`) returning `{ "items": [...], "next_cursor": "..." | null }`.
 - **Handle Validation:** `^[a-zA-Z0-9_]{3,20}$`, case-insensitive unique (`LOWER(handle)`), checked against an in-memory reserved list (`RESERVED_HANDLES`).
 - **Anti-Doxx Guard (`DOXX_BLOCKED`, HTTP 422):** Blocks emails, Indian/8+ digit phone numbers, and NITW roll/registration numbers on confessions, clues, guesses, anonymous posts, and comments.
-- **Zero-Leak Match Gate:** `/connect/deck` never exposes who liked the caller; `real_name`, `email`, and `roll_no` are never exposed to other users.
+- **Zero-Leak Match & Reveal Gate:** `/connect/deck` never exposes who liked the caller; `revealed_identity` (`real_name`, `roll_no`) is `null` until both chat participants have mutually revealed (`reveal_status == "mutuallyRevealed"`).
 - **Auth Mode:** Strictly Google OAuth 2.0 (PKCE) — no password endpoints; no voice/video WebRTC calling endpoints.
 
 ---
@@ -46,6 +46,7 @@
   - `chat.typing` (`{ chat_id, is_typing }`)
   - `chat.read` (`{ chat_id, read_at }`)
   - `chat.reaction.updated` (`{ chat_id, message_id, reactions }`)
+  - `chat.reveal.updated` (`{ chat_id, reveal_status, revealed_identity, system_message }`)
   - `connect.match.created` (`{ conversation }`)
   - `feed.post.metrics` (`{ post_id, score, comment_count }`)
 
@@ -155,11 +156,11 @@
 
 ---
 
-## 9. Direct Messages
+## 9. Direct Messages & Mutual Reveal
 
 | Method & Path | Auth | Request / Query | Response |
 | :--- | :--- | :--- | :--- |
-| `GET /api/v1/chats` | Bearer | `?filter=all\|expiring&cursor=...&limit=20` | `{ "items": [ChatConversationDto], "next_cursor" }` |
+| `GET /api/v1/chats` | Bearer | `?filter=all\|mutualReveals\|expiring&cursor=...&limit=20` | `{ "items": [ChatConversationDto], "next_cursor" }` (`revealed_identity` gated by `mutuallyRevealed`) |
 | `GET /api/v1/chats/{chat_id}` | Bearer | Optional `?mark_read=true` | `ChatConversationDto` (optionally marks unread messages as read & emits `chat.read` once) |
 | `DELETE /api/v1/chats/{chat_id}` | Bearer | Path: `chat_id` | Soft-deletes caller's side (deletes row if both deleted); `204 No Content` |
 | `GET /api/v1/chats/{chat_id}/messages` | Bearer | `?cursor=...&limit=50` (`max 100`), optional `&mark_read=true` | `{ "items": [ChatMessageDto], "next_cursor" }` (returned oldest→newest per page) |
@@ -168,6 +169,7 @@
 | `PUT /api/v1/chats/{chat_id}/messages/{message_id}/reaction` | Bearer | `{ "emoji": "❤️" \| "😂" \| "😮" \| "😢" \| "👍" \| "🔥" }` | Pushes `chat.reaction.updated` over WS; `{ "message_id", "reactions" }` |
 | `DELETE /api/v1/chats/{chat_id}/messages/{message_id}/reaction` | Bearer | Path: `chat_id`, `message_id` | Pushes `chat.reaction.updated` over WS; `204 No Content` |
 | `POST /api/v1/chats/{chat_id}/messages/{message_id}/forward` | Bearer | `{ "target_chat_id": "<uuid>", "client_nonce"? }` (`Idempotency-Key` header supported) | Idempotent on `Idempotency-Key`/`client_nonce`; copies message to target chat & pushes WS/FCM; `201 Created`: `ChatMessageDto` |
+| `POST /api/v1/chats/{chat_id}/reveal` | Bearer | `{ "accept": true }` | Idempotent (no-op if caller already consented); updates reveal consent, inserts system notice, pushes `chat.reveal.updated` & FCM; `{ "reveal_status", "revealed_identity", "system_message" }` |
 | `PATCH /api/v1/chats/{chat_id}/mute` | Bearer | `{ "is_muted": bool }` | `{ "is_muted": bool }` |
 | `POST /api/v1/chats/{chat_id}/report` | Bearer | `{ "message_id"?: "<uuid>", "reason": "..." }` | Enqueues admin alert; `{ "reported": true }` |
 
@@ -184,7 +186,7 @@
 | `PATCH /api/v1/users/me/handle` | Bearer | `{ "handle": "..." }` | Validates `^[a-zA-Z0-9_]{3,20}$` & reserved list; `{ "handle": "..." }` |
 | `PUT /api/v1/users/me/deck` | Bearer | `{ "active_deck_id", "lead_prompt_label", "lead_prompt_answer" (1..110), "second_prompt_label"?, "second_prompt_answer"? (1..110), "vibe_chips" (1..4), "show_deck_in_connect" }` | `UserProfileResponse` |
 | `PATCH /api/v1/users/me/about` | Bearer | `{ "gender"?, "interests" (1..6), "relationship_preference": "datingAndFriends"\|"datingOnly"\|"friendsOnly" }` | `UserProfileResponse` (updates user's About Me profile & gender) |
-| `PATCH /api/v1/users/me/privacy` | Bearer | `{ "visibility_mode": "campusOnly"\|"matchesOnly", "anonymous_confession_mode" }` | `UserProfileResponse` |
+| `PATCH /api/v1/users/me/privacy` | Bearer | `{ "visibility_mode": "campusOnly"\|"matchesOnly", "mutual_reveal_enabled"?, "anonymous_confession_mode" }` | `UserProfileResponse` |
 | `PATCH /api/v1/users/me/notifications` | Bearer | `{ "notif_matches", "notif_messages", "notif_confessions" }` | `UserProfileResponse` |
 | `POST /api/v1/users/me/devices` | Bearer | `{ "platform": "android" \| "ios", "push_token": "..." }` | Upserts FCM/APNs device token; `204 No Content` |
 | `POST /api/v1/support/feedback` | Bearer | `{ "message": "..." }` | Creates `support_tickets` row & enqueues admin alert; `{ "ticket_id": "sup_xxxxxxxx" }` |

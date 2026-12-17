@@ -33,6 +33,7 @@ pub struct UserRow {
     pub show_deck_in_connect: Option<bool>,
     pub interests: Option<Vec<String>>,
     pub visibility_mode: String,
+    pub mutual_reveal_enabled: bool,
     pub anonymous_confession_mode: bool,
     pub notif_matches: bool,
     pub notif_messages: bool,
@@ -60,6 +61,7 @@ pub struct AboutMeDto {
 #[derive(Debug, Clone, Serialize)]
 pub struct PrivacyDto {
     pub visibility_mode: String,
+    pub mutual_reveal_enabled: bool,
     pub anonymous_confession_mode: bool,
 }
 
@@ -142,6 +144,7 @@ impl UserRow {
             },
             privacy: PrivacyDto {
                 visibility_mode: self.visibility_mode.clone(),
+                mutual_reveal_enabled: self.mutual_reveal_enabled,
                 anonymous_confession_mode: self.anonymous_confession_mode,
             },
             notifications: NotificationsDto {
@@ -161,7 +164,7 @@ pub async fn fetch_user_profile(db: &PgPool, user_id: Uuid) -> AppResult<UserPro
                campus_tag, bio, avatar_emoji, active_deck_id, lead_prompt_label,
                lead_prompt_answer, second_prompt_label, second_prompt_answer,
                vibe_chips, show_deck_in_connect, interests,
-               visibility_mode,
+               visibility_mode, mutual_reveal_enabled,
                anonymous_confession_mode, notif_matches, notif_messages,
                notif_confessions, created_at
         FROM users WHERE id = $1

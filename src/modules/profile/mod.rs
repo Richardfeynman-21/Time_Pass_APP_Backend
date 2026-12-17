@@ -541,6 +541,8 @@ async fn patch_my_about(
 #[derive(Debug, Deserialize)]
 struct PatchPrivacyRequest {
     visibility_mode: String,
+    #[serde(default)]
+    mutual_reveal_enabled: Option<bool>,
     anonymous_confession_mode: bool,
 }
 
@@ -563,13 +565,15 @@ async fn patch_my_privacy(
         r#"
         UPDATE users
         SET visibility_mode = $2,
-            anonymous_confession_mode = $3,
+            mutual_reveal_enabled = COALESCE($3, mutual_reveal_enabled),
+            anonymous_confession_mode = $4,
             updated_at = NOW()
         WHERE id = $1
         "#,
     )
     .bind(auth.user_id)
     .bind(vis)
+    .bind(req.mutual_reveal_enabled)
     .bind(req.anonymous_confession_mode)
     .execute(&state.db)
     .await?;

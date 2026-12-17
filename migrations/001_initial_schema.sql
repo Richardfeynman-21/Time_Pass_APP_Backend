@@ -56,6 +56,7 @@ CREATE TABLE users (
     interests TEXT[] DEFAULT NULL,
     visibility_mode TEXT NOT NULL DEFAULT 'campusOnly'
         CHECK (visibility_mode IN ('campusOnly', 'matchesOnly')),
+    mutual_reveal_enabled BOOLEAN NOT NULL DEFAULT TRUE,
     anonymous_confession_mode BOOLEAN NOT NULL DEFAULT TRUE,
     notif_matches BOOLEAN NOT NULL DEFAULT TRUE,
     notif_messages BOOLEAN NOT NULL DEFAULT TRUE,
@@ -380,6 +381,8 @@ CREATE TABLE conversations (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_low_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     user_high_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    user_low_revealed BOOLEAN NOT NULL DEFAULT FALSE,
+    user_high_revealed BOOLEAN NOT NULL DEFAULT FALSE,
     user_low_muted BOOLEAN NOT NULL DEFAULT FALSE,
     user_high_muted BOOLEAN NOT NULL DEFAULT FALSE,
     user_low_deleted BOOLEAN NOT NULL DEFAULT FALSE,

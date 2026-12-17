@@ -484,7 +484,7 @@ async fn complete_google_oauth(
                   campus_tag, bio, avatar_emoji, active_deck_id, lead_prompt_label,
                   lead_prompt_answer, second_prompt_label, second_prompt_answer,
                   vibe_chips, show_deck_in_connect, interests,
-                  visibility_mode,
+                  visibility_mode, mutual_reveal_enabled,
                   anonymous_confession_mode, notif_matches, notif_messages,
                   notif_confessions, created_at
         "#,
@@ -633,7 +633,7 @@ async fn get_me(auth: AuthUser, State(state): State<AppState>) -> AppResult<Json
                campus_tag, bio, avatar_emoji, active_deck_id, lead_prompt_label,
                lead_prompt_answer, second_prompt_label, second_prompt_answer,
                vibe_chips, show_deck_in_connect, interests,
-               visibility_mode,
+               visibility_mode, mutual_reveal_enabled,
                anonymous_confession_mode, notif_matches, notif_messages,
                notif_confessions, created_at
         FROM users WHERE id = $1
