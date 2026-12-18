@@ -552,8 +552,6 @@ struct AdminConfessionRow {
     id: Uuid,
     number: i32,
     author_id: Uuid,
-    author_handle: Option<String>,
-    anonymous_confession_mode: bool,
     confession_title: String,
     body: String,
     first_letter_clue: Option<String>,
@@ -573,7 +571,6 @@ pub struct AdminConfessionDto {
     pub id: Uuid,
     pub number: i32,
     pub author_id: Uuid,
-    pub author_handle: String,
     pub confession_title: String,
     pub body: String,
     pub first_letter_clue: Option<String>,
@@ -590,16 +587,10 @@ pub struct AdminConfessionDto {
 
 impl From<AdminConfessionRow> for AdminConfessionDto {
     fn from(r: AdminConfessionRow) -> Self {
-        let author_handle = if r.anonymous_confession_mode {
-            "@anonymous".to_string()
-        } else {
-            format_at_handle(r.author_handle.as_deref())
-        };
         Self {
             id: r.id,
             number: r.number,
             author_id: r.author_id,
-            author_handle,
             confession_title: r.confession_title,
             body: r.body,
             first_letter_clue: r.first_letter_clue,
@@ -643,13 +634,11 @@ async fn list_confessions(
         r#"
         SELECT
             c.id, c.number, c.author_id,
-            u.handle AS author_handle, u.anonymous_confession_mode,
             c.confession_title, c.body, c.first_letter_clue, c.branch_clue, c.custom_clues,
             c.post_without_clues, c.score, c.guess_count, c.is_featured, c.is_hidden,
             (SELECT COUNT(*)::bigint FROM moderation_reports mr WHERE mr.target_type = 'post' AND mr.target_id = c.id) AS reports_count,
             c.created_at
         FROM confessions c
-        JOIN users u ON u.id = c.author_id
         WHERE (
             $1 = 'all'
             OR ($1 = 'hidden' AND c.is_hidden)
@@ -732,13 +721,11 @@ async fn get_confession_detail(
         r#"
         SELECT
             c.id, c.number, c.author_id,
-            u.handle AS author_handle, u.anonymous_confession_mode,
             c.confession_title, c.body, c.first_letter_clue, c.branch_clue, c.custom_clues,
             c.post_without_clues, c.score, c.guess_count, c.is_featured, c.is_hidden,
             (SELECT COUNT(*)::bigint FROM moderation_reports mr WHERE mr.target_type = 'post' AND mr.target_id = c.id) AS reports_count,
             c.created_at
         FROM confessions c
-        JOIN users u ON u.id = c.author_id
         WHERE c.id = $1
         "#,
     )
@@ -1076,8 +1063,8 @@ async fn list_reports(
                 WHEN mr.target_type = 'post' THEN (
                     CASE
                         WHEN p.id IS NOT NULL AND p.is_anon THEN NULL
-                        WHEN cf.id IS NOT NULL AND cf_author.anonymous_confession_mode THEN NULL
-                        ELSE COALESCE(p_author.handle, cf_author.handle)
+                        WHEN cf.id IS NOT NULL THEN NULL
+                        ELSE p_author.handle
                     END
                 )
                 WHEN mr.target_type = 'chat' THEN chat_peer.handle
@@ -1103,7 +1090,6 @@ async fn list_reports(
         LEFT JOIN posts p ON mr.target_type = 'post' AND p.id = mr.target_id
         LEFT JOIN users p_author ON p_author.id = p.author_id
         LEFT JOIN confessions cf ON mr.target_type = 'post' AND cf.id = mr.target_id
-        LEFT JOIN users cf_author ON cf_author.id = cf.author_id
         LEFT JOIN conversations conv ON mr.target_type = 'chat' AND conv.id = mr.target_id
         LEFT JOIN users chat_peer ON chat_peer.id = (
             CASE WHEN conv.user_low_id = mr.reporter_id THEN conv.user_high_id ELSE conv.user_low_id END

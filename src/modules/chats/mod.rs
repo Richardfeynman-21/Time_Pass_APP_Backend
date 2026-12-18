@@ -404,7 +404,7 @@ async fn list_messages(
     }
     let (_, _, caller_is_low) = ensure_chat_participant_side(&state.db, auth.user_id, chat_id).await?;
 
-    let limit = clamp_limit(q.limit, 50, 100);
+    let limit = clamp_limit(q.limit, 20, 100);
     let fetch_limit = limit + 1;
     let cur = q.cursor.as_deref().map(Cursor::decode).transpose()?;
     let (has_cur, c_ts, c_id) = match cur {
@@ -455,9 +455,6 @@ async fn list_messages(
     } else {
         None
     };
-
-    // Reverse to chronological order (oldest -> newest)
-    trimmed.reverse();
 
     let items = trimmed
         .into_iter()

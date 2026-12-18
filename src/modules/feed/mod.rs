@@ -156,19 +156,15 @@ impl CachedFeedPage {
             if r.author_id != author_id {
                 continue;
             }
-            if let Some(ref handle) = patch.handle {
-                r.author_handle = Some(handle.clone());
-            }
             if let Some(ref gender) = patch.gender {
                 r.author_gender = Some(gender.clone());
             }
+            // Confessions are always anonymous and never expose handle or avatar_emoji.
             if r.target_confession_id.is_some() {
-                if let Some(anon) = patch.anonymous_confession_mode {
-                    r.is_anon = anon;
-                    if anon {
-                        r.author_avatar_emoji = None;
-                    }
-                }
+                continue;
+            }
+            if let Some(ref handle) = patch.handle {
+                r.author_handle = Some(handle.clone());
             }
             if !r.is_anon {
                 if let Some(ref emoji) = patch.avatar_emoji {
@@ -412,7 +408,7 @@ async fn fetch_cached_feed_page(db: &PgPool, filter_key: &str) -> AppResult<Cach
 
             SELECT
                 c.id, 'guessWho'::text AS kind, 'campus'::text AS audience,
-                u.anonymous_confession_mode AS is_anon,
+                TRUE AS is_anon,
                 COALESCE(NULLIF(TRIM(c.confession_title), ''), '#' || c.number::text) AS title, c.body,
                 ARRAY['#' || c.number::text] || CASE
                     WHEN LOWER(TRIM(c.confession_title)) = 'guess who' THEN ARRAY['#GuessWho', '#Confessions']::text[]
@@ -437,8 +433,8 @@ async fn fetch_cached_feed_page(db: &PgPool, filter_key: &str) -> AppResult<Cach
                 END AS clues,
                 NULL::uuid AS poll_id, NULL::text AS poll_question,
                 c.score, c.guess_count AS comment_count, c.created_at,
-                c.author_id, u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
-                CASE WHEN u.anonymous_confession_mode THEN NULL ELSE u.avatar_emoji END AS author_avatar_emoji,
+                c.author_id, NULL::text AS author_handle, FALSE AS author_is_nitw,
+                NULL::text AS author_avatar_emoji,
                 u.gender AS author_gender,
                 0::smallint AS user_vote_dir,
                 FALSE AS is_bookmarked,
@@ -634,7 +630,7 @@ async fn get_feed(
 
             SELECT
                 c.id, 'guessWho'::text AS kind, 'campus'::text AS audience,
-                u.anonymous_confession_mode AS is_anon,
+                TRUE AS is_anon,
                 COALESCE(NULLIF(TRIM(c.confession_title), ''), '#' || c.number::text) AS title, c.body,
                 ARRAY['#' || c.number::text] || CASE
                     WHEN LOWER(TRIM(c.confession_title)) = 'guess who' THEN ARRAY['#GuessWho', '#Confessions']::text[]
@@ -659,8 +655,8 @@ async fn get_feed(
                 END AS clues,
                 NULL::uuid AS poll_id, NULL::text AS poll_question,
                 c.score, c.guess_count AS comment_count, c.created_at,
-                c.author_id, u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
-                CASE WHEN u.anonymous_confession_mode THEN NULL ELSE u.avatar_emoji END AS author_avatar_emoji,
+                c.author_id, NULL::text AS author_handle, FALSE AS author_is_nitw,
+                NULL::text AS author_avatar_emoji,
                 u.gender AS author_gender,
                 c.guess_count AS guess_count
             FROM confessions c
@@ -1561,7 +1557,7 @@ async fn search_feed(
 
             SELECT
                 c.id, 'guessWho'::text AS kind, 'campus'::text AS audience,
-                u.anonymous_confession_mode AS is_anon,
+                TRUE AS is_anon,
                 COALESCE(NULLIF(TRIM(c.confession_title), ''), '#' || c.number::text) AS title, c.body,
                 ARRAY['#' || c.number::text] || CASE
                     WHEN LOWER(TRIM(c.confession_title)) = 'guess who' THEN ARRAY['#GuessWho', '#Confessions']::text[]
@@ -1586,8 +1582,8 @@ async fn search_feed(
                 END AS clues,
                 NULL::uuid AS poll_id, NULL::text AS poll_question,
                 c.score, c.guess_count AS comment_count, c.created_at,
-                c.author_id, u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
-                CASE WHEN u.anonymous_confession_mode THEN NULL ELSE u.avatar_emoji END AS author_avatar_emoji,
+                c.author_id, NULL::text AS author_handle, FALSE AS author_is_nitw,
+                NULL::text AS author_avatar_emoji,
                 u.gender AS author_gender,
                 c.guess_count AS guess_count
             FROM confessions c
@@ -2007,7 +2003,6 @@ mod tests {
                 handle: Some("alice_new".to_string()),
                 avatar_emoji: Some("🚀".to_string()),
                 gender: Some("Female".to_string()),
-                anonymous_confession_mode: None,
             },
         );
 

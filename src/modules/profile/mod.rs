@@ -601,14 +601,6 @@ async fn patch_my_privacy(
     .await?;
 
     let profile = fetch_user_profile(&state.db, auth.user_id).await?;
-    state.hot_cache.patch_author(
-        auth.user_id,
-        &AuthorPatch {
-            avatar_emoji: Some(profile.avatar_emoji.clone()),
-            anonymous_confession_mode: Some(req.anonymous_confession_mode),
-            ..Default::default()
-        },
-    );
     Ok(Json(profile))
 }
 

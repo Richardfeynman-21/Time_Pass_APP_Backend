@@ -22,7 +22,7 @@ use crate::{
     },
     pagination::{clamp_limit, Cursor, PaginatedResponse},
     state::AppState,
-    utils::{format_at_handle, format_time_ago, resolve_public_avatar_emoji},
+    utils::format_time_ago,
 };
 
 pub fn router() -> Router<AppState> {
@@ -48,9 +48,6 @@ pub struct ConfessionItemDto {
     pub id: Uuid,
     pub number: i32,
     pub confession_title: String,
-    pub author_handle: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub avatar_emoji: Option<String>,
     pub gender_label: String,
     pub time_ago: String,
     pub body: String,
@@ -78,11 +75,7 @@ pub struct ConfessionRow {
     is_featured: bool,
     created_at: DateTime<Utc>,
     author_id: Uuid,
-    author_handle: Option<String>,
-    author_avatar_emoji: Option<String>,
     author_gender: Option<String>,
-    author_is_nitw: bool,
-    anonymous_confession_mode: bool,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -111,27 +104,12 @@ impl CachedConfessionsPage {
     }
 
     pub fn apply_author_patch(&mut self, author_id: Uuid, patch: &AuthorPatch) {
+        let Some(ref gender) = patch.gender else {
+            return;
+        };
         for entry in &mut self.entries {
-            let r = &mut entry.row;
-            if r.author_id != author_id {
-                continue;
-            }
-            if let Some(ref handle) = patch.handle {
-                r.author_handle = Some(handle.clone());
-            }
-            if let Some(ref gender) = patch.gender {
-                r.author_gender = Some(gender.clone());
-            }
-            if let Some(anon) = patch.anonymous_confession_mode {
-                r.anonymous_confession_mode = anon;
-                if anon {
-                    r.author_avatar_emoji = None;
-                }
-            }
-            if !r.anonymous_confession_mode {
-                if let Some(ref emoji) = patch.avatar_emoji {
-                    r.author_avatar_emoji = Some(emoji.clone());
-                }
+            if entry.row.author_id == author_id {
+                entry.row.author_gender = Some(gender.clone());
             }
         }
     }
@@ -195,10 +173,7 @@ async fn fetch_confessions_page_1(db: &PgPool) -> AppResult<CachedConfessionsPag
             c.id, c.number, c.confession_title, c.body, c.first_letter_clue, c.branch_clue,
             c.custom_clues, c.post_without_clues, c.score, c.guess_count,
             c.is_featured, c.created_at,
-            c.author_id, u.handle AS author_handle,
-            CASE WHEN u.anonymous_confession_mode THEN NULL ELSE u.avatar_emoji END AS author_avatar_emoji,
-            u.gender AS author_gender,
-            u.is_nitw_student AS author_is_nitw, u.anonymous_confession_mode
+            c.author_id, u.gender AS author_gender
         FROM confessions c
         JOIN users u ON u.id = c.author_id
         WHERE NOT c.is_hidden
@@ -278,10 +253,7 @@ async fn list_confessions(
             c.id, c.number, c.confession_title, c.body, c.first_letter_clue, c.branch_clue,
             c.custom_clues, c.post_without_clues, c.score, c.guess_count,
             c.is_featured, c.created_at,
-            c.author_id, u.handle AS author_handle,
-            CASE WHEN u.anonymous_confession_mode THEN NULL ELSE u.avatar_emoji END AS author_avatar_emoji,
-            u.gender AS author_gender,
-            u.is_nitw_student AS author_is_nitw, u.anonymous_confession_mode
+            c.author_id, u.gender AS author_gender
         FROM confessions c
         JOIN users u ON u.id = c.author_id
         WHERE NOT c.is_hidden
@@ -345,10 +317,7 @@ async fn get_confession(
             c.id, c.number, c.confession_title, c.body, c.first_letter_clue, c.branch_clue,
             c.custom_clues, c.post_without_clues, c.score, c.guess_count,
             c.is_featured, c.created_at,
-            c.author_id, u.handle AS author_handle,
-            CASE WHEN u.anonymous_confession_mode THEN NULL ELSE u.avatar_emoji END AS author_avatar_emoji,
-            u.gender AS author_gender,
-            u.is_nitw_student AS author_is_nitw, u.anonymous_confession_mode
+            c.author_id, u.gender AS author_gender
         FROM confessions c
         JOIN users u ON u.id = c.author_id
         WHERE c.id = $1 AND NOT c.is_hidden
@@ -505,10 +474,7 @@ async fn create_confession(
             c.id, c.number, c.confession_title, c.body, c.first_letter_clue, c.branch_clue,
             c.custom_clues, c.post_without_clues, c.score, c.guess_count,
             c.is_featured, c.created_at,
-            c.author_id, u.handle AS author_handle,
-            CASE WHEN u.anonymous_confession_mode THEN NULL ELSE u.avatar_emoji END AS author_avatar_emoji,
-            u.gender AS author_gender,
-            u.is_nitw_student AS author_is_nitw, u.anonymous_confession_mode
+            c.author_id, u.gender AS author_gender
         FROM confessions c
         JOIN users u ON u.id = c.author_id
         WHERE c.id = $1
@@ -524,16 +490,8 @@ async fn create_confession(
     let feed_post = FeedPostDto {
         id: conf_row.id,
         kind: "guessWho".to_string(),
-        author_handle: if conf_row.anonymous_confession_mode {
-            "@anonymous".to_string()
-        } else {
-            format_at_handle(conf_row.author_handle.as_deref())
-        },
-        author_badge: if !conf_row.anonymous_confession_mode && conf_row.author_is_nitw {
-            Some("Verified".to_string())
-        } else {
-            None
-        },
+        author_handle: "@anonymous".to_string(),
+        author_badge: None,
         avatar_emoji: None,
         gender_label: conf_row
             .author_gender
@@ -551,7 +509,7 @@ async fn create_confession(
         image_url: None,
         image_urls: Vec::new(),
         audience: "campus".to_string(),
-        is_anon: conf_row.anonymous_confession_mode,
+        is_anon: true,
         clues: feed_clues,
         guesses_remaining: conf_row.guess_count,
         guess_count: conf_row.guess_count,
@@ -565,8 +523,7 @@ async fn create_confession(
         poll: None,
     };
 
-    let mut confession = map_confession_dto(conf_row, Vec::new());
-    confession.avatar_emoji = None;
+    let confession = map_confession_dto(conf_row, Vec::new());
 
     Ok((
         StatusCode::CREATED,
@@ -818,15 +775,6 @@ fn confession_tags(number: i32, confession_title: &str) -> Vec<String> {
 }
 
 fn map_confession_dto(r: ConfessionRow, guesses: Vec<ConfessionGuessDto>) -> ConfessionItemDto {
-    let author_handle = if r.anonymous_confession_mode {
-        "@anonymous".to_string()
-    } else {
-        format_at_handle(r.author_handle.as_deref())
-    };
-    let avatar_emoji = resolve_public_avatar_emoji(
-        r.anonymous_confession_mode,
-        r.author_avatar_emoji.as_deref(),
-    );
     let gender_label = r
         .author_gender
         .as_deref()
@@ -838,8 +786,6 @@ fn map_confession_dto(r: ConfessionRow, guesses: Vec<ConfessionGuessDto>) -> Con
         id: r.id,
         number: r.number,
         confession_title: r.confession_title,
-        author_handle,
-        avatar_emoji,
         gender_label,
         time_ago: format_time_ago(r.created_at),
         body: r.body,
@@ -858,7 +804,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cached_confessions_page_patches_target_author_and_anon_mode() {
+    fn cached_confessions_page_patches_only_target_author_gender() {
         let author = Uuid::from_u128(1);
         let other = Uuid::from_u128(2);
 
@@ -879,11 +825,7 @@ mod tests {
                         is_featured: true,
                         created_at: Utc::now(),
                         author_id: author,
-                        author_handle: Some("alice".to_string()),
-                        author_avatar_emoji: None,
                         author_gender: None,
-                        author_is_nitw: true,
-                        anonymous_confession_mode: true,
                     },
                     guesses: Vec::new(),
                 },
@@ -902,43 +844,23 @@ mod tests {
                         is_featured: false,
                         created_at: Utc::now(),
                         author_id: other,
-                        author_handle: Some("bob".to_string()),
-                        author_avatar_emoji: Some("🐻".to_string()),
                         author_gender: Some("Male".to_string()),
-                        author_is_nitw: true,
-                        anonymous_confession_mode: false,
                     },
                     guesses: Vec::new(),
                 },
             ],
         };
 
-        // Turning anonymous mode OFF exposes avatar_emoji & handle; other user stays unchanged.
         page.apply_author_patch(
             author,
             &AuthorPatch {
                 handle: Some("alice_2".to_string()),
                 avatar_emoji: Some("🌙".to_string()),
                 gender: Some("Female".to_string()),
-                anonymous_confession_mode: Some(false),
             },
         );
-        assert!(!page.entries[0].row.anonymous_confession_mode);
-        assert_eq!(page.entries[0].row.author_avatar_emoji.as_deref(), Some("🌙"));
-        assert_eq!(page.entries[0].row.author_handle.as_deref(), Some("alice_2"));
-        assert_eq!(page.entries[1].row.author_avatar_emoji.as_deref(), Some("🐻"));
-
-        // Turning anonymous mode ON clears cached avatar_emoji.
-        page.apply_author_patch(
-            author,
-            &AuthorPatch {
-                avatar_emoji: Some("🌙".to_string()),
-                anonymous_confession_mode: Some(true),
-                ..Default::default()
-            },
-        );
-        assert!(page.entries[0].row.anonymous_confession_mode);
-        assert_eq!(page.entries[0].row.author_avatar_emoji, None);
+        assert_eq!(page.entries[0].row.author_gender.as_deref(), Some("Female"));
+        assert_eq!(page.entries[1].row.author_gender.as_deref(), Some("Male"));
     }
 
     #[test]
@@ -966,16 +888,15 @@ mod tests {
                 is_featured: true,
                 created_at: Utc::now(),
                 author_id: Uuid::from_u128(1),
-                author_handle: None,
-                author_avatar_emoji: None,
                 author_gender: None,
-                author_is_nitw: true,
-                anonymous_confession_mode: true,
             },
             Vec::new(),
         );
         assert_eq!(dto.number, 7);
         assert_eq!(dto.confession_title, "Guess Who");
+        let val = serde_json::to_value(&dto).unwrap();
+        assert!(val.get("author_handle").is_none());
+        assert!(val.get("avatar_emoji").is_none());
         assert_eq!(
             confession_tags(7, "Guess Who"),
             vec![

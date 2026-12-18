@@ -22,7 +22,6 @@ pub struct AuthorPatch {
     pub handle: Option<String>,
     pub avatar_emoji: Option<String>,
     pub gender: Option<String>,
-    pub anonymous_confession_mode: Option<bool>,
 }
 
 struct CacheEntry<T> {

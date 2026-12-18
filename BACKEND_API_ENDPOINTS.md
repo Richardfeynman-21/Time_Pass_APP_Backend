@@ -116,9 +116,9 @@
 
 | Method & Path | Auth | Request / Query | Response |
 | :--- | :--- | :--- | :--- |
-| `GET /api/v1/confessions` | Bearer | `?cursor=...&limit=20` | `{ "items": [ConfessionItemDto], "next_cursor" }` (`number`, `confession_title`, `avatar_emoji` if non-anon, top 5 guesses) |
-| `POST /api/v1/confessions` | Bearer | `{ "confession_title"?, "body", "first_letter_clue"?, "branch_clue"?, "custom_clues"?, "post_without_clues"? }` | `confession_title` supports `"Guess Who"`, `"NGL"`, or custom text (defaults to `"Confession"`); anti-doxx checked; `201 Created`: `{ "confession": ConfessionItemDto, "feed_post": FeedPostDto }` (tags include `#<number>`) |
-| `GET /api/v1/confessions/{confession_id}` | Bearer | Path: `confession_id` | `ConfessionItemDto` (`number`, `confession_title`, `avatar_emoji` if non-anon) with up to 30 guesses |
+| `GET /api/v1/confessions` | Bearer | `?cursor=...&limit=20` | `{ "items": [ConfessionItemDto], "next_cursor" }` (always anonymous; no `author_handle`/`avatar_emoji`; `number`, `confession_title`, top 5 guesses) |
+| `POST /api/v1/confessions` | Bearer | `{ "confession_title"?, "body", "first_letter_clue"?, "branch_clue"?, "custom_clues"?, "post_without_clues"? }` | `confession_title` supports `"Guess Who"`, `"NGL"`, or custom text (defaults to `"Confession"`); always anonymous; anti-doxx checked; `201 Created`: `{ "confession": ConfessionItemDto, "feed_post": FeedPostDto }` (tags include `#<number>`) |
+| `GET /api/v1/confessions/{confession_id}` | Bearer | Path: `confession_id` | `ConfessionItemDto` (always anonymous; no `author_handle`/`avatar_emoji`; `number`, `confession_title`, up to 30 guesses) |
 | `GET /api/v1/confessions/{confession_id}/guesses` | Bearer | `?cursor=...&limit=30` | `{ "confession_id", "guess_count", "items": [ConfessionGuessDto], "next_cursor" }` |
 | `POST /api/v1/confessions/{confession_id}/guesses` | Bearer | `{ "guess_text": "..." }` | Anti-doxx checked; assigns rotating per-confession `#AliasXX`, enqueues FCM push; `201 Created`: `{ "guess": ConfessionGuessDto, "guess_count" }` |
 
@@ -163,7 +163,7 @@
 | `GET /api/v1/chats` | Bearer | `?filter=all\|mutualReveals\|expiring&cursor=...&limit=20` | `{ "items": [ChatConversationDto], "next_cursor" }` (includes `gender_symbol`, `gender_label`; `revealed_identity` gated by `mutuallyRevealed`) |
 | `GET /api/v1/chats/{chat_id}` | Bearer | Optional `?mark_read=true` | `ChatConversationDto` (`gender_symbol`, `gender_label`; optionally marks unread messages as read & emits `chat.read` once) |
 | `DELETE /api/v1/chats/{chat_id}` | Bearer | Path: `chat_id` | Soft-deletes caller's side (deletes row if both deleted); `204 No Content` |
-| `GET /api/v1/chats/{chat_id}/messages` | Bearer | `?cursor=...&limit=50` (`max 100`), optional `&mark_read=true` | `{ "items": [ChatMessageDto], "next_cursor" }` (returned oldest→newest per page) |
+| `GET /api/v1/chats/{chat_id}/messages` | Bearer | `?cursor=...&limit=20` (`max 100`), optional `&mark_read=true` | `{ "items": [ChatMessageDto], "next_cursor" }` (returned newest→oldest per page) |
 | `POST /api/v1/chats/{chat_id}/messages` | Bearer | `{ "text"?, "reply_to_message_id"?, "media_id"?, "audio_media_id"?, "client_nonce"? }` (`Idempotency-Key` header supported) | Idempotent on `Idempotency-Key`/`client_nonce`; pushes `chat.message.created` over WS; enqueues FCM push if peer offline & unmuted; `201 Created`: `ChatMessageDto` |
 | `POST /api/v1/chats/{chat_id}/read` | Bearer | Optional `{ "last_read_message_id"? }` | Idempotent (no-op if already read); pushes `chat.read` over WS when unread > 0; `{ "unread_count": 0 }` |
 | `PUT /api/v1/chats/{chat_id}/messages/{message_id}/reaction` | Bearer | `{ "emoji": "❤️" \| "😂" \| "😮" \| "😢" \| "👍" \| "🔥" }` | Pushes `chat.reaction.updated` over WS; `{ "message_id", "reactions" }` |
