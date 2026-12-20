@@ -56,8 +56,10 @@ pub struct PollOptionDto {
 pub struct PollSummaryDto {
     pub id: Uuid,
     pub question: Option<String>,
+    pub allow_multiple: bool,
     pub options: Vec<PollOptionDto>,
     pub user_voted_option_id: Option<Uuid>,
+    pub user_voted_option_ids: Vec<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -112,6 +114,7 @@ pub struct FeedPostRow {
     pub clues: Vec<String>,
     pub poll_id: Option<Uuid>,
     pub poll_question: Option<String>,
+    pub poll_allow_multiple: bool,
     pub score: i32,
     pub comment_count: i32,
     pub created_at: DateTime<Utc>,
@@ -182,7 +185,7 @@ fn map_feed_post_row(
     user_vote_dir: i16,
     is_bookmarked: bool,
     poll_options: Option<Vec<PollOptionDto>>,
-    user_voted_option_id: Option<Uuid>,
+    user_voted_option_ids: Vec<Uuid>,
 ) -> FeedPostDto {
     let author_handle = if r.is_anon {
         "@anonymous".to_string()
@@ -212,8 +215,10 @@ fn map_feed_post_row(
     let poll = r.poll_id.map(|pid| PollSummaryDto {
         id: pid,
         question: r.poll_question.clone(),
+        allow_multiple: r.poll_allow_multiple,
         options: poll_options.unwrap_or_default(),
-        user_voted_option_id,
+        user_voted_option_id: user_voted_option_ids.first().copied(),
+        user_voted_option_ids,
     });
     let guesses = r.guess_count.unwrap_or(0);
 
@@ -265,11 +270,16 @@ pub async fn hydrate_feed_posts(
         .collect();
 
     let mut options_by_post = fetch_poll_options_map(db, &poll_post_ids).await?;
-    let mut user_vote_by_post: HashMap<Uuid, Uuid> = HashMap::new();
+    let mut user_votes_by_post: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
 
     if !poll_post_ids.is_empty() {
         let vote_rows: Vec<PollUserVoteRow> = sqlx::query_as(
-            "SELECT post_id, option_id FROM poll_votes WHERE post_id = ANY($1) AND user_id = $2",
+            r#"
+            SELECT post_id, option_id
+            FROM poll_votes
+            WHERE post_id = ANY($1) AND user_id = $2
+            ORDER BY created_at ASC, option_id ASC
+            "#,
         )
         .bind(&poll_post_ids)
         .bind(user_id)
@@ -277,7 +287,10 @@ pub async fn hydrate_feed_posts(
         .await?;
 
         for v in vote_rows {
-            user_vote_by_post.insert(v.post_id, v.option_id);
+            user_votes_by_post
+                .entry(v.post_id)
+                .or_default()
+                .push(v.option_id);
         }
     }
 
@@ -287,12 +300,13 @@ pub async fn hydrate_feed_posts(
             let poll_opts = r
                 .poll_id
                 .map(|_| options_by_post.remove(&r.id).unwrap_or_default());
+            let user_poll_opts = user_votes_by_post.remove(&r.id).unwrap_or_default();
             map_feed_post_row(
                 r,
                 r.user_vote_dir,
                 r.is_bookmarked,
                 poll_opts,
-                user_vote_by_post.get(&r.id).copied(),
+                user_poll_opts,
             )
         })
         .collect();
@@ -357,7 +371,7 @@ struct UserOverlayRow {
     vote_dir: i16,
     is_bookmarked: bool,
     is_hidden: bool,
-    poll_option_id: Option<Uuid>,
+    poll_option_ids: Vec<Uuid>,
 }
 
 fn normalize_filter_key(raw: &str) -> &'static str {
@@ -387,7 +401,7 @@ async fn fetch_cached_feed_page(db: &PgPool, filter_key: &str) -> AppResult<Cach
                 p.voice_mask, p.audio_duration_label, p.waveform_bars,
                 NULL::uuid AS target_confession_id,
                 '{}'::text[] AS clues,
-                p.poll_id, p.poll_question,
+                p.poll_id, p.poll_question, p.poll_allow_multiple,
                 p.score, p.comment_count, p.created_at,
                 p.author_id, u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
                 CASE WHEN p.is_anon THEN NULL ELSE u.avatar_emoji END AS author_avatar_emoji,
@@ -431,7 +445,7 @@ async fn fetch_cached_feed_page(db: &PgPool, filter_key: &str) -> AppResult<Cach
                              THEN ARRAY['Branch: ' || TRIM(c.branch_clue)] ELSE '{}'::text[] END
                     )
                 END AS clues,
-                NULL::uuid AS poll_id, NULL::text AS poll_question,
+                NULL::uuid AS poll_id, NULL::text AS poll_question, FALSE AS poll_allow_multiple,
                 c.score, c.guess_count AS comment_count, c.created_at,
                 c.author_id, NULL::text AS author_handle, FALSE AS author_is_nitw,
                 NULL::text AS author_avatar_emoji,
@@ -486,11 +500,19 @@ async fn fetch_user_feed_overlays(
             COALESCE(pv.direction, 0)::smallint AS vote_dir,
             COALESCE(pus.is_bookmarked, FALSE) AS is_bookmarked,
             COALESCE(pus.is_hidden, FALSE) AS is_hidden,
-            plv.option_id AS poll_option_id
+            COALESCE(plv.option_ids, '{}'::uuid[]) AS poll_option_ids
         FROM UNNEST($2::uuid[]) AS p_id
         LEFT JOIN post_votes pv ON pv.post_id = p_id AND pv.user_id = $1
         LEFT JOIN post_user_states pus ON pus.post_id = p_id AND pus.user_id = $1
-        LEFT JOIN poll_votes plv ON plv.post_id = p_id AND plv.user_id = $1
+        LEFT JOIN (
+            SELECT
+                post_id,
+                ARRAY_AGG(option_id ORDER BY created_at ASC, option_id ASC) AS option_ids
+            FROM poll_votes
+            WHERE user_id = $1
+              AND post_id = ANY($2)
+            GROUP BY post_id
+        ) plv ON plv.post_id = p_id
         WHERE pv.post_id IS NOT NULL
            OR pus.post_id IS NOT NULL
            OR plv.post_id IS NOT NULL
@@ -549,11 +571,13 @@ async fn build_cached_feed_response(
             let ov = overlays.get(&r.id);
             let vote_dir = ov.map_or(0, |o| o.vote_dir);
             let is_bookmarked = ov.is_some_and(|o| o.is_bookmarked);
-            let user_poll_opt = ov.and_then(|o| o.poll_option_id);
+            let user_poll_opts = ov
+                .map(|o| o.poll_option_ids.clone())
+                .unwrap_or_default();
             let poll_opts = r
                 .poll_id
                 .map(|_| cached.poll_options.get(&r.id).cloned().unwrap_or_default());
-            map_feed_post_row(r, vote_dir, is_bookmarked, poll_opts, user_poll_opt)
+            map_feed_post_row(r, vote_dir, is_bookmarked, poll_opts, user_poll_opts)
         })
         .collect();
 
@@ -598,7 +622,7 @@ async fn get_feed(
             feed.id, feed.kind, feed.audience, feed.is_anon, feed.title, feed.body,
             feed.tags, feed.image_urls, feed.audio_media_id, feed.audio_url,
             feed.voice_mask, feed.audio_duration_label, feed.waveform_bars,
-            feed.target_confession_id, feed.clues, feed.poll_id, feed.poll_question,
+            feed.target_confession_id, feed.clues, feed.poll_id, feed.poll_question, feed.poll_allow_multiple,
             feed.score, feed.comment_count, feed.created_at,
             feed.author_id, feed.author_handle, feed.author_is_nitw, feed.author_avatar_emoji, feed.author_gender,
             COALESCE(pv.direction, 0)::smallint AS user_vote_dir,
@@ -611,7 +635,7 @@ async fn get_feed(
                 p.voice_mask, p.audio_duration_label, p.waveform_bars,
                 NULL::uuid AS target_confession_id,
                 '{}'::text[] AS clues,
-                p.poll_id, p.poll_question,
+                p.poll_id, p.poll_question, p.poll_allow_multiple,
                 p.score, p.comment_count, p.created_at,
                 p.author_id, u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
                 CASE WHEN p.is_anon THEN NULL ELSE u.avatar_emoji END AS author_avatar_emoji,
@@ -653,7 +677,7 @@ async fn get_feed(
                              THEN ARRAY['Branch: ' || TRIM(c.branch_clue)] ELSE '{}'::text[] END
                     )
                 END AS clues,
-                NULL::uuid AS poll_id, NULL::text AS poll_question,
+                NULL::uuid AS poll_id, NULL::text AS poll_question, FALSE AS poll_allow_multiple,
                 c.score, c.guess_count AS comment_count, c.created_at,
                 c.author_id, NULL::text AS author_handle, FALSE AS author_is_nitw,
                 NULL::text AS author_avatar_emoji,
@@ -707,6 +731,8 @@ async fn get_feed(
 struct CreatePollInput {
     options: Vec<String>,
     question: Option<String>,
+    #[serde(default)]
+    allow_multiple: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -863,6 +889,7 @@ async fn create_post(
 
     let mut poll_id: Option<Uuid> = None;
     let mut poll_question: Option<String> = None;
+    let mut poll_allow_multiple = false;
     let mut poll_options_clean: Vec<String> = Vec::new();
 
     if let Some(poll_in) = req.poll {
@@ -876,6 +903,7 @@ async fn create_post(
         if cleaned.len() >= 2 {
             poll_id = Some(Uuid::new_v4());
             poll_question = poll_in.question.map(|q| q.trim().to_string()).filter(|q| !q.is_empty());
+            poll_allow_multiple = poll_in.allow_multiple;
             poll_options_clean = cleaned;
         }
     }
@@ -886,13 +914,13 @@ async fn create_post(
             author_id, kind, audience, is_anon, title, body,
             tags, image_urls, audio_media_id, audio_url,
             voice_mask, audio_duration_label, waveform_bars,
-            poll_id, poll_question, created_at
+            poll_id, poll_question, poll_allow_multiple, created_at
         )
         VALUES (
             $1, $2, $3, $4, $5, $6,
             $7, $8, $9, $10,
             $11, $12, $13,
-            $14, $15, $16
+            $14, $15, $16, $17
         )
         RETURNING id
         "#,
@@ -912,6 +940,7 @@ async fn create_post(
     .bind(&waveform_bars)
     .bind(poll_id)
     .bind(&poll_question)
+    .bind(poll_allow_multiple)
     .bind(now)
     .fetch_one(&mut *tx)
     .await?;
@@ -1083,7 +1112,7 @@ pub async fn fetch_single_post_row(
             p.voice_mask, p.audio_duration_label, p.waveform_bars,
             NULL::uuid AS target_confession_id,
             '{}'::text[] AS clues,
-            p.poll_id, p.poll_question,
+            p.poll_id, p.poll_question, p.poll_allow_multiple,
             p.score, p.comment_count, p.created_at,
             p.author_id, u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
             CASE WHEN p.is_anon THEN NULL ELSE u.avatar_emoji END AS author_avatar_emoji,
@@ -1273,12 +1302,47 @@ async fn remove_bookmark(
 
 #[derive(Debug, Deserialize)]
 struct PollVoteRequest {
-    option_id: Uuid,
+    #[serde(default)]
+    option_id: Option<Uuid>,
+    #[serde(default)]
+    option_ids: Option<Vec<Uuid>>,
 }
 
 #[derive(Debug, Serialize)]
 struct PollVoteResponse {
     poll: PollSummaryDto,
+}
+
+fn resolve_poll_vote_option_ids(
+    req: &PollVoteRequest,
+    allow_multiple: bool,
+) -> AppResult<Vec<Uuid>> {
+    let raw_ids: Vec<Uuid> = if let Some(ref ids) = req.option_ids {
+        ids.clone()
+    } else if let Some(id) = req.option_id {
+        vec![id]
+    } else {
+        return Err(AppError::validation_field(
+            "option_ids",
+            "Provide option_id or option_ids.",
+        ));
+    };
+
+    let mut deduped = Vec::with_capacity(raw_ids.len());
+    for id in raw_ids {
+        if !deduped.contains(&id) {
+            deduped.push(id);
+        }
+    }
+
+    if !allow_multiple && deduped.len() > 1 {
+        return Err(AppError::validation_field(
+            "option_ids",
+            "This poll only allows selecting one option.",
+        ));
+    }
+
+    Ok(deduped)
 }
 
 async fn vote_poll(
@@ -1289,43 +1353,60 @@ async fn vote_poll(
 ) -> AppResult<Json<PollVoteResponse>> {
     let mut tx = state.db.begin().await?;
 
-    let post_poll: Option<(Option<Uuid>, Option<String>)> = sqlx::query_as(
-        "SELECT poll_id, poll_question FROM posts WHERE id = $1 AND NOT is_hidden",
+    let post_poll: Option<(Option<Uuid>, Option<String>, bool)> = sqlx::query_as(
+        "SELECT poll_id, poll_question, poll_allow_multiple FROM posts WHERE id = $1 AND NOT is_hidden",
     )
     .bind(post_id)
     .fetch_optional(&mut *tx)
     .await?;
 
-    let Some((Some(poll_id), poll_question)) = post_poll else {
+    let Some((Some(poll_id), poll_question, poll_allow_multiple)) = post_poll else {
         return Err(AppError::NotFound("Poll not found for this post.".to_string()));
     };
 
-    let valid_opt: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM poll_options WHERE id = $1 AND post_id = $2)",
-    )
-    .bind(req.option_id)
-    .bind(post_id)
-    .fetch_one(&mut *tx)
-    .await?;
-    if !valid_opt {
-        return Err(AppError::validation_field(
-            "option_id",
-            "Invalid poll option for this post.",
-        ));
+    let selected_ids = resolve_poll_vote_option_ids(&req, poll_allow_multiple)?;
+
+    if !selected_ids.is_empty() {
+        let valid_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::bigint FROM poll_options WHERE post_id = $1 AND id = ANY($2)",
+        )
+        .bind(post_id)
+        .bind(&selected_ids)
+        .fetch_one(&mut *tx)
+        .await?;
+        if valid_count != selected_ids.len() as i64 {
+            let field = if req.option_ids.is_some() {
+                "option_ids"
+            } else {
+                "option_id"
+            };
+            return Err(AppError::validation_field(
+                field,
+                "Invalid poll option for this post.",
+            ));
+        }
     }
 
-    sqlx::query(
-        r#"
-        INSERT INTO poll_votes (post_id, user_id, option_id)
-        VALUES ($1, $2, $3)
-        ON CONFLICT (post_id, user_id) DO UPDATE SET option_id = EXCLUDED.option_id
-        "#,
-    )
-    .bind(post_id)
-    .bind(auth.user_id)
-    .bind(req.option_id)
-    .execute(&mut *tx)
-    .await?;
+    sqlx::query("DELETE FROM poll_votes WHERE post_id = $1 AND user_id = $2")
+        .bind(post_id)
+        .bind(auth.user_id)
+        .execute(&mut *tx)
+        .await?;
+
+    if !selected_ids.is_empty() {
+        sqlx::query(
+            r#"
+            INSERT INTO poll_votes (post_id, user_id, option_id)
+            SELECT $1, $2, opt_id
+            FROM UNNEST($3::uuid[]) AS opt_id
+            "#,
+        )
+        .bind(post_id)
+        .bind(auth.user_id)
+        .bind(&selected_ids)
+        .execute(&mut *tx)
+        .await?;
+    }
 
     // Recompute exact vote counts per option from poll_votes
     sqlx::query(
@@ -1355,6 +1436,7 @@ async fn vote_poll(
         poll: PollSummaryDto {
             id: poll_id,
             question: poll_question,
+            allow_multiple: poll_allow_multiple,
             options: opt_rows
                 .into_iter()
                 .map(|o| PollOptionDto {
@@ -1363,7 +1445,8 @@ async fn vote_poll(
                     votes: o.votes_count,
                 })
                 .collect(),
-            user_voted_option_id: Some(req.option_id),
+            user_voted_option_id: selected_ids.first().copied(),
+            user_voted_option_ids: selected_ids,
         },
     }))
 }
@@ -1523,7 +1606,7 @@ async fn search_feed(
             feed.id, feed.kind, feed.audience, feed.is_anon, feed.title, feed.body,
             feed.tags, feed.image_urls, feed.audio_media_id, feed.audio_url,
             feed.voice_mask, feed.audio_duration_label, feed.waveform_bars,
-            feed.target_confession_id, feed.clues, feed.poll_id, feed.poll_question,
+            feed.target_confession_id, feed.clues, feed.poll_id, feed.poll_question, feed.poll_allow_multiple,
             feed.score, feed.comment_count, feed.created_at,
             feed.author_id, feed.author_handle, feed.author_is_nitw, feed.author_avatar_emoji, feed.author_gender,
             COALESCE(pv.direction, 0)::smallint AS user_vote_dir,
@@ -1536,7 +1619,7 @@ async fn search_feed(
                 p.voice_mask, p.audio_duration_label, p.waveform_bars,
                 NULL::uuid AS target_confession_id,
                 '{}'::text[] AS clues,
-                p.poll_id, p.poll_question,
+                p.poll_id, p.poll_question, p.poll_allow_multiple,
                 p.score, p.comment_count, p.created_at,
                 p.author_id, u.handle AS author_handle, u.is_nitw_student AS author_is_nitw,
                 CASE WHEN p.is_anon THEN NULL ELSE u.avatar_emoji END AS author_avatar_emoji,
@@ -1580,7 +1663,7 @@ async fn search_feed(
                              THEN ARRAY['Branch: ' || TRIM(c.branch_clue)] ELSE '{}'::text[] END
                     )
                 END AS clues,
-                NULL::uuid AS poll_id, NULL::text AS poll_question,
+                NULL::uuid AS poll_id, NULL::text AS poll_question, FALSE AS poll_allow_multiple,
                 c.score, c.guess_count AS comment_count, c.created_at,
                 c.author_id, NULL::text AS author_handle, FALSE AS author_is_nitw,
                 NULL::text AS author_avatar_emoji,
@@ -1947,6 +2030,7 @@ mod tests {
             clues: Vec::new(),
             poll_id: None,
             poll_question: None,
+            poll_allow_multiple: false,
             score: 1,
             comment_count: 0,
             created_at: Utc::now(),
@@ -1963,12 +2047,12 @@ mod tests {
 
     #[test]
     fn feed_post_dto_passes_avatar_emoji_only_when_not_anonymous() {
-        let public_dto = map_feed_post_row(&sample_feed_row(false), 0, false, None, None);
+        let public_dto = map_feed_post_row(&sample_feed_row(false), 0, false, None, Vec::new());
         assert_eq!(public_dto.avatar_emoji.as_deref(), Some("🦊"));
         let public_json = serde_json::to_value(&public_dto).unwrap();
         assert_eq!(public_json["avatar_emoji"], "🦊");
 
-        let anon_dto = map_feed_post_row(&sample_feed_row(true), 0, false, None, None);
+        let anon_dto = map_feed_post_row(&sample_feed_row(true), 0, false, None, Vec::new());
         assert_eq!(anon_dto.avatar_emoji, None);
         let anon_json = serde_json::to_value(&anon_dto).unwrap();
         assert!(anon_json.get("avatar_emoji").is_none());
@@ -2014,5 +2098,62 @@ mod tests {
         // Other author's row stays untouched.
         assert_eq!(page.rows[2].author_handle.as_deref(), Some("alice"));
         assert_eq!(page.rows[2].author_avatar_emoji.as_deref(), Some("🦊"));
+    }
+
+    #[test]
+    fn resolve_poll_vote_option_ids_validates_single_and_multi_select() {
+        let a = Uuid::from_u128(1);
+        let b = Uuid::from_u128(2);
+
+        // Legacy single option_id works for both modes.
+        let single_req = PollVoteRequest {
+            option_id: Some(a),
+            option_ids: None,
+        };
+        assert_eq!(resolve_poll_vote_option_ids(&single_req, false).unwrap(), vec![a]);
+        assert_eq!(resolve_poll_vote_option_ids(&single_req, true).unwrap(), vec![a]);
+
+        // Multi-select deduplicates while preserving order.
+        let multi_req = PollVoteRequest {
+            option_id: None,
+            option_ids: Some(vec![b, a, b]),
+        };
+        assert_eq!(
+            resolve_poll_vote_option_ids(&multi_req, true).unwrap(),
+            vec![b, a]
+        );
+
+        // Single-select rejects >1 distinct option.
+        let err = resolve_poll_vote_option_ids(&multi_req, false).unwrap_err();
+        assert!(matches!(err, AppError::Validation { .. }));
+
+        // Single-select allows duplicate references to the same option.
+        let dup_single = PollVoteRequest {
+            option_id: None,
+            option_ids: Some(vec![a, a]),
+        };
+        assert_eq!(
+            resolve_poll_vote_option_ids(&dup_single, false).unwrap(),
+            vec![a]
+        );
+
+        // Explicit empty option_ids clears vote.
+        let clear_req = PollVoteRequest {
+            option_id: None,
+            option_ids: Some(vec![]),
+        };
+        assert!(resolve_poll_vote_option_ids(&clear_req, true)
+            .unwrap()
+            .is_empty());
+
+        // Missing both option_id and option_ids fails validation.
+        let missing = PollVoteRequest {
+            option_id: None,
+            option_ids: None,
+        };
+        assert!(matches!(
+            resolve_poll_vote_option_ids(&missing, true).unwrap_err(),
+            AppError::Validation { .. }
+        ));
     }
 }

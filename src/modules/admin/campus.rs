@@ -4,7 +4,7 @@ use aws_sdk_s3::{presigning::PresigningConfig, primitives::ByteStream};
 use axum::{
     extract::{Multipart, Path, Query, State},
     http::{HeaderMap, StatusCode},
-    routing::{get, post},
+    routing::{get, post, put},
     Json, Router,
 };
 use chrono::{DateTime, Utc};
@@ -14,6 +14,7 @@ use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 use crate::{
+    cache::PriorityEventsStore,
     error::{AppError, AppResult},
     middleware::auth::AdminUser,
     modules::{
@@ -31,6 +32,7 @@ const MAX_ADMIN_IMAGE_BYTES: usize = 5 * 1024 * 1024; // 5 MB
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/admin/campus/events", get(list_events).post(create_event))
+        .route("/admin/campus/events/priority", put(set_priority_events))
         .route(
             "/admin/campus/events/{event_id}",
             get(get_event).patch(update_event).delete(delete_event),
@@ -77,11 +79,18 @@ pub struct AdminCampusEventDto {
     pub created_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Serialize)]
+struct AdminEventsListResponse {
+    items: Vec<AdminCampusEventDto>,
+    priority_event_ids: Vec<Uuid>,
+    next_cursor: Option<String>,
+}
+
 async fn list_events(
     _admin: AdminUser,
     State(state): State<AppState>,
     Query(q): Query<ListEventsQuery>,
-) -> AppResult<Json<PaginatedResponse<AdminCampusEventDto>>> {
+) -> AppResult<Json<AdminEventsListResponse>> {
     let limit = clamp_limit(q.limit, 20, 50);
     let fetch_limit = limit + 1;
     let cur = q.cursor.as_deref().map(Cursor::decode).transpose()?;
@@ -136,10 +145,65 @@ async fn list_events(
         None
     };
 
-    Ok(Json(PaginatedResponse {
+    let priority_event_ids = state.priority_events.get();
+
+    Ok(Json(AdminEventsListResponse {
         items: trimmed,
+        priority_event_ids,
         next_cursor,
     }))
+}
+
+#[derive(Debug, Deserialize)]
+struct SetPriorityEventsRequest {
+    event_ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Serialize)]
+struct PriorityEventsResponse {
+    priority_event_ids: Vec<Uuid>,
+}
+
+async fn set_priority_events(
+    admin: AdminUser,
+    State(state): State<AppState>,
+    Json(req): Json<SetPriorityEventsRequest>,
+) -> AppResult<Json<PriorityEventsResponse>> {
+    let normalized = PriorityEventsStore::normalize(&req.event_ids)?;
+
+    if !normalized.is_empty() {
+        let existing_ids: Vec<Uuid> =
+            sqlx::query_scalar("SELECT id FROM campus_events WHERE id = ANY($1)")
+                .bind(&normalized)
+                .fetch_all(&state.db)
+                .await?;
+
+        if existing_ids.len() != normalized.len() {
+            let missing: Vec<String> = normalized
+                .iter()
+                .filter(|id| !existing_ids.contains(id))
+                .map(ToString::to_string)
+                .collect();
+            return Err(AppError::NotFound(format!(
+                "Campus event(s) not found: {}",
+                missing.join(", ")
+            )));
+        }
+    }
+
+    let priority_event_ids = state.priority_events.set(normalized)?;
+
+    record_audit_log(
+        &state.db,
+        admin.admin_id,
+        "campus_event.set_priority",
+        "campus_event",
+        "priority",
+        json!({ "event_ids": priority_event_ids }),
+    )
+    .await;
+
+    Ok(Json(PriorityEventsResponse { priority_event_ids }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -428,6 +492,8 @@ async fn delete_event(
     }
 
     tx.commit().await?;
+
+    state.priority_events.remove(event_id);
 
     record_audit_log(
         &state.db,

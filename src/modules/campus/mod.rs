@@ -75,6 +75,7 @@ struct CampusEventDto {
 struct EventsListResponse {
     items: Vec<CampusEventDto>,
     reminded_event_ids: Vec<Uuid>,
+    priority_event_ids: Vec<Uuid>,
     next_cursor: Option<String>,
 }
 
@@ -153,9 +154,12 @@ async fn list_events(
         })
         .collect();
 
+    let priority_event_ids = state.priority_events.get();
+
     Ok(Json(EventsListResponse {
         items,
         reminded_event_ids,
+        priority_event_ids,
         next_cursor,
     }))
 }

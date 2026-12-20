@@ -27,7 +27,7 @@ pub fn spawn_cleanup_worker(state: AppState) {
         }
     });
 
-    // 15-minute tick: orphan R2 media (>2h unattached), expired refresh tokens, expired idempotency keys
+    // 15-minute tick: orphan R2 media (>2h unattached), expired refresh tokens, expired idempotency keys, expired confession rate events
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(900));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -36,6 +36,7 @@ pub fn spawn_cleanup_worker(state: AppState) {
             purge_orphan_media(&state).await;
             purge_expired_refresh_tokens(&state).await;
             purge_expired_idempotency_keys(&state).await;
+            purge_expired_confession_rate_events(&state).await;
         }
     });
 }
@@ -137,5 +138,16 @@ async fn purge_expired_idempotency_keys(state: &AppState) {
         .await
     {
         tracing::warn!(error = %e, "Failed to purge expired idempotency keys");
+    }
+}
+
+async fn purge_expired_confession_rate_events(state: &AppState) {
+    if let Err(e) = sqlx::query(
+        "DELETE FROM confession_rate_events WHERE created_at <= NOW() - INTERVAL '24 hours'",
+    )
+    .execute(&state.db)
+    .await
+    {
+        tracing::warn!(error = %e, "Failed to purge expired confession rate events");
     }
 }

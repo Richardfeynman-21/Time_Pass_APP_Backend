@@ -83,12 +83,12 @@
 | Method & Path | Auth | Request / Query | Response |
 | :--- | :--- | :--- | :--- |
 | `GET /api/v1/feed` | Bearer | `?filter=hot\|fresh\|top\|confessions\|movies\|whisper&cursor=...&limit=20` | `{ "trending_headline": "...", "items": [FeedPostDto], "next_cursor": "..." \| null }` (`avatar_emoji` included when non-anonymous) |
-| `POST /api/v1/posts` | Bearer | `{ "title", "body", "kind": "standard"\|"guessWho"\|"whisperAudio"\|"autoPurge", "audience": "campus"\|"friends"\|"hostel_18k", "is_anon", "location_label"?, "tags"?, "image_media_ids"?, "audio_media_id"?, "voice_mask"?, "poll"?: { "options": [...], "duration_hours", "question"? }, "expires_in_hours"? }` | `201 Created`: `FeedPostDto` (marks attached media, creates structured poll options) |
+| `POST /api/v1/posts` | Bearer | `{ "title", "body", "kind": "standard"\|"guessWho"\|"whisperAudio"\|"autoPurge", "audience": "campus"\|"friends"\|"hostel_18k", "is_anon", "location_label"?, "tags"?, "image_media_ids"?, "audio_media_id"?, "voice_mask"?, "poll"?: { "options": [...], "duration_hours", "question"?, "allow_multiple"? }, "expires_in_hours"? }` | `201 Created`: `FeedPostDto` (marks attached media, creates structured poll options; `allow_multiple` defaults to `false`) |
 | `DELETE /api/v1/posts/{post_id}` | Bearer | Path: `post_id` | Author-only deletion of a post or confession, cleans up attached media & votes, invalidates caches; `204 No Content` |
 | `POST /api/v1/posts/{post_id}/vote` | Bearer | `{ "direction": "up" \| "down" \| "none" }` | Updates score & `hot_score`, broadcasts `feed.post.metrics` via WS; `{ "post_id", "score", "user_vote" }` |
 | `POST /api/v1/posts/{post_id}/bookmark` | Bearer | Path: `post_id` | `{ "is_bookmarked": true }` |
 | `DELETE /api/v1/posts/{post_id}/bookmark` | Bearer | Path: `post_id` | `{ "is_bookmarked": false }` |
-| `POST /api/v1/posts/{post_id}/poll/vote` | Bearer | `{ "option_id": "<uuid>" }` | `{ "poll": PollSummaryDto }` |
+| `POST /api/v1/posts/{post_id}/poll/vote` | Bearer | `{ "option_id": "<uuid>" }` or `{ "option_ids": ["<uuid>", ...] }` (`[]` clears vote; max 1 option when `allow_multiple` is `false`) | `{ "poll": PollSummaryDto }` (`allow_multiple`, `user_voted_option_id`, `user_voted_option_ids`) |
 | `POST /api/v1/posts/{post_id}/report` | Bearer | `{ "reason": "harassment" \| "doxxing" \| "spam" \| "other", "details"? }` | Auto-hides post at 3+ distinct reporters; sends admin alert; `{ "reported": true }` |
 | `GET /api/v1/feed/search` | Bearer | `?q=...&cursor=...&limit=20` | GIN `tsvector` + ILIKE search (`#<number>` & `confession_title` included); `{ "items": [FeedPostDto], "next_cursor" }` |
 | `GET /api/v1/search/discovery` | Bearer | — | `{ "trending_headline", "trending_topics", "visual_whispers", "channels", "all_tags" }` |
@@ -117,7 +117,7 @@
 | Method & Path | Auth | Request / Query | Response |
 | :--- | :--- | :--- | :--- |
 | `GET /api/v1/confessions` | Bearer | `?cursor=...&limit=20` | `{ "items": [ConfessionItemDto], "next_cursor" }` (always anonymous; no `author_handle`/`avatar_emoji`; `number`, `confession_title`, top 5 guesses) |
-| `POST /api/v1/confessions` | Bearer | `{ "confession_title"?, "body", "first_letter_clue"?, "branch_clue"?, "custom_clues"?, "post_without_clues"? }` | `confession_title` supports `"Guess Who"`, `"NGL"`, or custom text (defaults to `"Confession"`); always anonymous; anti-doxx checked; `201 Created`: `{ "confession": ConfessionItemDto, "feed_post": FeedPostDto }` (tags include `#<number>`) |
+| `POST /api/v1/confessions` | Bearer | `{ "confession_title"?, "body", "first_letter_clue"?, "branch_clue"?, "custom_clues"?, "post_without_clues"? }` | `confession_title` supports `"Guess Who"`, `"NGL"`, or custom text (defaults to `"Confession"`); always anonymous; anti-doxx checked; rate limited to **3 per rolling 24h per account** (`429 RATE_LIMITED`; deletes do not free slots); `201 Created`: `{ "confession": ConfessionItemDto, "feed_post": FeedPostDto }` (tags include `#<number>`) |
 | `GET /api/v1/confessions/{confession_id}` | Bearer | Path: `confession_id` | `ConfessionItemDto` (always anonymous; no `author_handle`/`avatar_emoji`; `number`, `confession_title`, up to 30 guesses) |
 | `GET /api/v1/confessions/{confession_id}/guesses` | Bearer | `?cursor=...&limit=30` | `{ "confession_id", "guess_count", "items": [ConfessionGuessDto], "next_cursor" }` |
 | `POST /api/v1/confessions/{confession_id}/guesses` | Bearer | `{ "guess_text": "..." }` | Anti-doxx checked; assigns rotating per-confession `#AliasXX`, enqueues FCM push; `201 Created`: `{ "guess": ConfessionGuessDto, "guess_count" }` |
@@ -128,7 +128,7 @@
 
 | Method & Path | Auth | Request / Query | Response |
 | :--- | :--- | :--- | :--- |
-| `GET /api/v1/campus/events` | Bearer | `?cursor=...&limit=20` | `{ "items": [CampusEventDto], "reminded_event_ids": [...], "next_cursor" }` |
+| `GET /api/v1/campus/events` | Bearer | `?cursor=...&limit=20` | `{ "items": [CampusEventDto], "reminded_event_ids": [...], "priority_event_ids": [...], "next_cursor" }` |
 | `POST /api/v1/campus/events/{event_id}/reminder` | Bearer | Path: `event_id` | Increments `attendee_count` & schedules `fcm_push` job for `starts_at - 30m`; `{ "is_reminded": true, "attendee_count" }` |
 | `DELETE /api/v1/campus/events/{event_id}/reminder` | Bearer | Path: `event_id` | Decrements count & cancels pending `notification_jobs` row; `{ "is_reminded": false, "attendee_count" }` |
 | `GET /api/v1/campus/opportunities` | Bearer | `?cursor=...&limit=20` | `{ "items": [CampusOpportunityDto], "saved_opportunity_ids": [...], "next_cursor" }` |

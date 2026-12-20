@@ -32,7 +32,7 @@ use tracing::Level;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 use crate::{
-    cache::HotCache,
+    cache::{HotCache, PriorityEventsStore},
     config::Config,
     modules::notifications::{
         email::ResendEmailSender, fcm::FcmClient, worker::spawn_notification_worker,
@@ -97,6 +97,7 @@ async fn main() -> anyhow::Result<()> {
         fcm_client,
         email_sender,
         hot_cache: Arc::new(HotCache::new()),
+        priority_events: Arc::new(PriorityEventsStore::new()),
     };
 
     spawn_notification_worker(state.clone());

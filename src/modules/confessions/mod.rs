@@ -375,6 +375,24 @@ struct CreateConfessionResponse {
     feed_post: FeedPostDto,
 }
 
+const CONFESSIONS_PER_DAY_LIMIT: i64 = 3;
+const CONFESSION_RATE_WINDOW_HOURS: i64 = 24;
+
+fn format_retry_wait(oldest_in_window: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let unlock_at = oldest_in_window + chrono::Duration::hours(CONFESSION_RATE_WINDOW_HOURS);
+    let secs = (unlock_at - now).num_seconds().max(60);
+    let mins = (secs + 59) / 60;
+    let hours = mins / 60;
+    let rem_mins = mins % 60;
+    if hours > 0 && rem_mins > 0 {
+        format!("{hours}h {rem_mins}m")
+    } else if hours > 0 {
+        format!("{hours}h")
+    } else {
+        format!("{rem_mins}m")
+    }
+}
+
 async fn create_confession(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -444,6 +462,42 @@ async fn create_confession(
 
     let mut tx = state.db.begin().await?;
 
+    // Serialize concurrent submissions per user so parallel requests cannot bypass the daily cap.
+    let lock_key = format!("confession_rate_limit:{}", auth.user_id);
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(&lock_key)
+        .execute(&mut *tx)
+        .await?;
+
+    // Index-only scan capped at CONFESSIONS_PER_DAY_LIMIT rows.
+    let (recent_count, oldest_in_window): (i64, Option<DateTime<Utc>>) = sqlx::query_as(
+        r#"
+        SELECT COUNT(*)::bigint, MIN(created_at)
+        FROM (
+            SELECT created_at
+            FROM confession_rate_events
+            WHERE user_id = $1
+              AND created_at > NOW() - make_interval(hours => $2)
+            ORDER BY created_at DESC
+            LIMIT $3
+        ) recent
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(CONFESSION_RATE_WINDOW_HOURS as i32)
+    .bind(CONFESSIONS_PER_DAY_LIMIT)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    if recent_count >= CONFESSIONS_PER_DAY_LIMIT {
+        let wait_msg = oldest_in_window
+            .map(|oldest| format!(" Try again in {}.", format_retry_wait(oldest, Utc::now())))
+            .unwrap_or_else(|| " Please try again later.".to_string());
+        return Err(AppError::RateLimited(format!(
+            "Daily confession limit ({CONFESSIONS_PER_DAY_LIMIT}) reached.{wait_msg}"
+        )));
+    }
+
     sqlx::query("UPDATE confessions SET is_featured = FALSE WHERE is_featured = TRUE")
         .execute(&mut *tx)
         .await?;
@@ -467,6 +521,11 @@ async fn create_confession(
     .bind(req.post_without_clues)
     .fetch_one(&mut *tx)
     .await?;
+
+    sqlx::query("INSERT INTO confession_rate_events (user_id, created_at) VALUES ($1, NOW())")
+        .bind(auth.user_id)
+        .execute(&mut *tx)
+        .await?;
 
     let conf_row: ConfessionRow = sqlx::query_as(
         r#"
@@ -912,6 +971,33 @@ mod tests {
         assert_eq!(
             confession_tags(9, "Late night thoughts"),
             vec!["#9".to_string(), "#Confessions".to_string()]
+        );
+    }
+
+    #[test]
+    fn format_retry_wait_handles_hours_minutes_and_rounding() {
+        let now = Utc::now();
+        assert_eq!(
+            format_retry_wait(now - chrono::Duration::hours(20), now),
+            "4h"
+        );
+        assert_eq!(
+            format_retry_wait(
+                now - chrono::Duration::hours(19) - chrono::Duration::minutes(30),
+                now
+            ),
+            "4h 30m"
+        );
+        assert_eq!(
+            format_retry_wait(
+                now - chrono::Duration::hours(23) - chrono::Duration::minutes(45),
+                now
+            ),
+            "15m"
+        );
+        assert_eq!(
+            format_retry_wait(now - chrono::Duration::hours(25), now),
+            "1m"
         );
     }
 }

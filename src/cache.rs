@@ -10,12 +10,65 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::{
-    error::AppResult,
+    error::{AppError, AppResult},
     modules::{
         confessions::CachedConfessionsPage,
         feed::{CachedFeedPage, DiscoveryResponse},
     },
 };
+
+pub const MAX_PRIORITY_EVENTS: usize = 3;
+
+/// Thread-safe, strictly bounded in-RAM list of prioritized campus event IDs (preserving order).
+pub struct PriorityEventsStore {
+    inner: RwLock<Vec<Uuid>>,
+}
+
+impl PriorityEventsStore {
+    pub fn new() -> Self {
+        Self {
+            inner: RwLock::new(Vec::with_capacity(MAX_PRIORITY_EVENTS)),
+        }
+    }
+
+    pub fn get(&self) -> Vec<Uuid> {
+        self.inner
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Deduplicates while preserving order, validates the max limit, and atomically replaces the list.
+    pub fn set(&self, event_ids: Vec<Uuid>) -> AppResult<Vec<Uuid>> {
+        let deduped = Self::normalize(&event_ids)?;
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        *guard = deduped.clone();
+        Ok(deduped)
+    }
+
+    pub fn normalize(event_ids: &[Uuid]) -> AppResult<Vec<Uuid>> {
+        let mut deduped = Vec::with_capacity(event_ids.len().min(MAX_PRIORITY_EVENTS));
+        for &id in event_ids {
+            if !deduped.contains(&id) {
+                deduped.push(id);
+            }
+        }
+        if deduped.len() > MAX_PRIORITY_EVENTS {
+            return Err(AppError::validation_field(
+                "event_ids",
+                format!("You can set at most {MAX_PRIORITY_EVENTS} priority campus events."),
+            ));
+        }
+        Ok(deduped)
+    }
+
+    pub fn remove(&self, event_id: Uuid) -> bool {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let before = guard.len();
+        guard.retain(|&id| id != event_id);
+        guard.len() != before
+    }
+}
 
 #[derive(Debug, Default, Clone)]
 pub struct AuthorPatch {
@@ -289,5 +342,36 @@ mod tests {
             .unwrap();
         assert_eq!(*hit_patched, vec![1, 20, 3]);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn priority_events_store_dedups_orders_caps_and_removes() {
+        let store = PriorityEventsStore::new();
+        assert!(store.get().is_empty());
+
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        let c = Uuid::new_v4();
+        let d = Uuid::new_v4();
+
+        // Deduplicates while preserving order.
+        let saved = store.set(vec![b, a, b, c]).unwrap();
+        assert_eq!(saved, vec![b, a, c]);
+        assert_eq!(store.get(), vec![b, a, c]);
+
+        // Rejects more than MAX_PRIORITY_EVENTS distinct IDs without mutating existing state.
+        let err = store.set(vec![a, b, c, d]).unwrap_err();
+        assert!(matches!(err, AppError::Validation { .. }));
+        assert_eq!(store.get(), vec![b, a, c]);
+
+        // Removing an event evicts it while preserving order.
+        assert!(store.remove(a));
+        assert!(!store.remove(a));
+        assert_eq!(store.get(), vec![b, c]);
+
+        // Empty vec clears all priorities.
+        let cleared = store.set(vec![]).unwrap();
+        assert!(cleared.is_empty());
+        assert!(store.get().is_empty());
     }
 }
