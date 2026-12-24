@@ -26,6 +26,7 @@ pub struct Config {
     pub s3_secret_access_key: String,
     pub media_public_base_url: String,
     pub local_media_dir: String,
+    pub campus_maps_dir: String,
     pub public_base_url: String,
 
     pub fcm_project_id: String,
@@ -94,6 +95,7 @@ impl Config {
                 .trim_end_matches('/')
                 .to_string(),
             local_media_dir: env_or("LOCAL_MEDIA_DIR", "./storage/media"),
+            campus_maps_dir: env_or("CAMPUS_MAPS_DIR", "./maps"),
             public_base_url: env_or("PUBLIC_BASE_URL", "")
                 .trim_end_matches('/')
                 .to_string(),

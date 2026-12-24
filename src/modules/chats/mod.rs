@@ -1508,6 +1508,8 @@ async fn report_chat(
         return Err(AppError::validation_field("reason", "Reason is required."));
     }
 
+    state.report_rate_limiter.check_and_record(auth.user_id)?;
+
     sqlx::query(
         r#"
         INSERT INTO moderation_reports (target_type, target_id, reporter_id, message_id, reason)

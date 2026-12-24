@@ -89,7 +89,7 @@
 | `POST /api/v1/posts/{post_id}/bookmark` | Bearer | Path: `post_id` | `{ "is_bookmarked": true }` |
 | `DELETE /api/v1/posts/{post_id}/bookmark` | Bearer | Path: `post_id` | `{ "is_bookmarked": false }` |
 | `POST /api/v1/posts/{post_id}/poll/vote` | Bearer | `{ "option_id": "<uuid>" }` or `{ "option_ids": ["<uuid>", ...] }` (`[]` clears vote; max 1 option when `allow_multiple` is `false`) | `{ "poll": PollSummaryDto }` (`allow_multiple`, `user_voted_option_id`, `user_voted_option_ids`) |
-| `POST /api/v1/posts/{post_id}/report` | Bearer | `{ "reason": "harassment" \| "doxxing" \| "spam" \| "other", "details"? }` | Auto-hides post at 3+ distinct reporters; sends admin alert; `{ "reported": true }` |
+| `POST /api/v1/posts/{post_id}/report` | Bearer | `{ "reason": "harassment" \| "doxxing" \| "spam" \| "other", "details"? }` | Rate limited (**5/hr, 15/24h per account** across all report endpoints, `429 RATE_LIMITED`); auto-hides post at 3+ distinct reporters; sends admin alert; `{ "reported": true }` |
 | `GET /api/v1/feed/search` | Bearer | `?q=...&cursor=...&limit=20` | GIN `tsvector` + ILIKE search (`#<number>` & `confession_title` included); `{ "items": [FeedPostDto], "next_cursor" }` |
 | `GET /api/v1/search/discovery` | Bearer | — | `{ "trending_headline", "trending_topics", "visual_whispers", "channels", "all_tags" }` |
 | `GET /api/v1/users/me/recent-searches` | Bearer | — | `{ "terms": [...] }` |
@@ -121,6 +121,7 @@
 | `GET /api/v1/confessions/{confession_id}` | Bearer | Path: `confession_id` | `ConfessionItemDto` (always anonymous; no `author_handle`/`avatar_emoji`; `number`, `confession_title`, up to 30 guesses) |
 | `GET /api/v1/confessions/{confession_id}/guesses` | Bearer | `?cursor=...&limit=30` | `{ "confession_id", "guess_count", "items": [ConfessionGuessDto], "next_cursor" }` |
 | `POST /api/v1/confessions/{confession_id}/guesses` | Bearer | `{ "guess_text": "..." }` | Anti-doxx checked; assigns rotating per-confession `#AliasXX`, enqueues FCM push; `201 Created`: `{ "guess": ConfessionGuessDto, "guess_count" }` |
+| `POST /api/v1/confessions/{confession_id}/report` | Bearer | `{ "reason": "harassment" \| "doxxing" \| "spam" \| "other", "details"? }` | Rate limited (**5/hr, 15/24h per account** across all report endpoints, `429 RATE_LIMITED`); shares `moderation_reports` (`target_type = 'post'`); auto-hides at 3+ distinct reporters & sends admin alert; `{ "reported": true }` |
 
 ---
 
@@ -134,6 +135,9 @@
 | `GET /api/v1/campus/opportunities` | Bearer | `?cursor=...&limit=20` | `{ "items": [CampusOpportunityDto], "saved_opportunity_ids": [...], "next_cursor" }` |
 | `POST /api/v1/campus/opportunities/{opportunity_id}/save` | Bearer | Path: `opportunity_id` | `{ "is_saved": true }` |
 | `DELETE /api/v1/campus/opportunities/{opportunity_id}/save` | Bearer | Path: `opportunity_id` | `{ "is_saved": false }` |
+| `POST /api/v1/campus/alumni/wishlist` | Bearer | — | Idempotent (one entry per account via `alumni_wishlist` PK); returns `200 OK`: `{ "is_on_wishlist": true }` |
+| `GET /api/v1/campus/map/manifest` | Bearer | — | Latest campus map bundle metadata (`bundle_id`, `version`, `download_url`, `requires_auth`, `size_bytes`, `sha256`, `bounds`, `center`, `file_checksums`) |
+| `GET /api/v1/campus/map/bundle` | Bearer | `?version=<version>` (optional; defaults to latest) | Streams `.zip` (`Content-Type: application/zip`, `Content-Length`, `Accept-Ranges: bytes`, `ETag`), supporting `Range` resume (`206 Partial Content` / `416 Range Not Satisfiable`), or `302 Found` to external R2/CDN URL |
 
 ---
 
@@ -152,7 +156,7 @@
 | `POST /api/v1/connect/profiles/{profile_id}/pass` | Bearer | Path: `profile_id` | `{ "ok": true }` |
 | `POST /api/v1/connect/profiles/{profile_id}/like` | Bearer | Path: `profile_id` | Atomic match check; on mutual match creates `conversations` row, pushes `connect.match.created` over WS, enqueues FCM push; `{ "is_mutual_match": bool, "conversation": ChatConversationDto \| null }` |
 | `POST /api/v1/connect/profiles/{profile_id}/hide` | Bearer | Path: `profile_id` | `{ "hidden": true }` |
-| `POST /api/v1/connect/profiles/{profile_id}/report` | Bearer | `{ "reason": "..." }` | Enqueues admin alert; `{ "reported": true }` |
+| `POST /api/v1/connect/profiles/{profile_id}/report` | Bearer | `{ "reason": "..." }` | Rate limited (**5/hr, 15/24h per account** across all report endpoints, `429 RATE_LIMITED`); enqueues admin alert; `{ "reported": true }` |
 
 ---
 
@@ -171,7 +175,7 @@
 | `POST /api/v1/chats/{chat_id}/messages/{message_id}/forward` | Bearer | `{ "target_chat_id": "<uuid>", "client_nonce"? }` (`Idempotency-Key` header supported) | Idempotent on `Idempotency-Key`/`client_nonce`; copies message to target chat & pushes WS/FCM; `201 Created`: `ChatMessageDto` |
 | `POST /api/v1/chats/{chat_id}/reveal` | Bearer | `{ "accept": true }` | Idempotent (no-op if caller already consented); updates reveal consent, inserts system notice, pushes `chat.reveal.updated` & FCM; `{ "reveal_status", "revealed_identity", "system_message" }` |
 | `PATCH /api/v1/chats/{chat_id}/mute` | Bearer | `{ "is_muted": bool }` | `{ "is_muted": bool }` |
-| `POST /api/v1/chats/{chat_id}/report` | Bearer | `{ "message_id"?: "<uuid>", "reason": "..." }` | Enqueues admin alert; `{ "reported": true }` |
+| `POST /api/v1/chats/{chat_id}/report` | Bearer | `{ "message_id"?: "<uuid>", "reason": "..." }` | Rate limited (**5/hr, 15/24h per account** across all report endpoints, `429 RATE_LIMITED`); enqueues admin alert; `{ "reported": true }` |
 
 ---
 

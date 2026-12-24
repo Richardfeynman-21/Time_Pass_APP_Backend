@@ -37,6 +37,7 @@ pub fn spawn_cleanup_worker(state: AppState) {
             purge_expired_refresh_tokens(&state).await;
             purge_expired_idempotency_keys(&state).await;
             purge_expired_confession_rate_events(&state).await;
+            state.report_rate_limiter.purge_expired();
         }
     });
 }

@@ -9,7 +9,7 @@ use tokio::sync::{Notify, Semaphore};
 use uuid::Uuid;
 
 use crate::{
-    cache::{HotCache, PriorityEventsStore},
+    cache::{HotCache, PriorityEventsStore, ReportRateLimiter},
     config::Config,
     modules::notifications::{email::EmailSender, fcm::FcmClient},
     realtime::hub::WsHub,
@@ -68,4 +68,5 @@ pub struct AppState {
     pub email_sender: Arc<dyn EmailSender>,
     pub hot_cache: Arc<HotCache>,
     pub priority_events: Arc<PriorityEventsStore>,
+    pub report_rate_limiter: Arc<ReportRateLimiter>,
 }

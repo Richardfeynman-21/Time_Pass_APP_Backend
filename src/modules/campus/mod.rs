@@ -1,3 +1,5 @@
+mod map;
+
 use axum::{
     extract::{Path, Query, State},
     routing::{get, post},
@@ -28,6 +30,8 @@ pub fn router() -> Router<AppState> {
             "/campus/opportunities/{opportunity_id}/save",
             post(save_opportunity).delete(unsave_opportunity),
         )
+        .route("/campus/alumni/wishlist", post(join_alumni_wishlist))
+        .merge(map::router())
 }
 
 #[derive(Debug, Deserialize)]
@@ -437,4 +441,39 @@ async fn unsave_opportunity(
         .execute(&state.db)
         .await?;
     Ok(Json(SaveOpportunityResponse { is_saved: false }))
+}
+
+#[derive(Debug, Serialize)]
+struct AlumniWishlistResponse {
+    is_on_wishlist: bool,
+}
+
+async fn join_alumni_wishlist(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> AppResult<Json<AlumniWishlistResponse>> {
+    sqlx::query(
+        "INSERT INTO alumni_wishlist (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING",
+    )
+    .bind(auth.user_id)
+    .execute(&state.db)
+    .await?;
+
+    Ok(Json(AlumniWishlistResponse {
+        is_on_wishlist: true,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alumni_wishlist_response_matches_contract() {
+        let json = serde_json::to_value(AlumniWishlistResponse {
+            is_on_wishlist: true,
+        })
+        .unwrap();
+        assert_eq!(json, serde_json::json!({ "is_on_wishlist": true }));
+    }
 }

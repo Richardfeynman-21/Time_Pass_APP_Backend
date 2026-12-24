@@ -1,0 +1,18 @@
+{
+  "bundle_id": "nitw_campus_map",
+  "campus_name": "NIT Warangal",
+  "render_format": "pmtiles",
+  "entry_file": "campus.pmtiles",
+  "style_file": "style.json",
+  "min_app_version": "1.0.0",
+  "bounds": {
+    "north": 17.98894,
+    "south": 17.97794,
+    "east": 79.53745,
+    "west": 79.52632
+  },
+  "center": {
+    "lat": 17.98344,
+    "lng": 79.531885
+  }
+}

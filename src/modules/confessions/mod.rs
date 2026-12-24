@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
-    routing::get,
+    routing::{get, post},
     Json, Router,
 };
 use chrono::{DateTime, Utc};
@@ -17,7 +17,7 @@ use crate::{
     error::{AppError, AppResult},
     middleware::{anti_doxx::validate_no_doxx, auth::AuthUser},
     modules::{
-        feed::FeedPostDto,
+        feed::{submit_content_report, validate_report_reason, FeedPostDto, ReportResponse},
         notifications::{enqueue_fcm_push, FcmPushRequest},
     },
     pagination::{clamp_limit, Cursor, PaginatedResponse},
@@ -33,6 +33,7 @@ pub fn router() -> Router<AppState> {
             "/confessions/{confession_id}/guesses",
             get(list_guesses).post(create_guess),
         )
+        .route("/confessions/{confession_id}/report", post(report_confession))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -678,6 +679,46 @@ async fn list_guesses(
         items,
         next_cursor,
     }))
+}
+
+#[derive(Debug, Deserialize)]
+struct ReportConfessionRequest {
+    reason: String,
+    #[serde(default)]
+    details: Option<String>,
+}
+
+async fn report_confession(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(confession_id): Path<Uuid>,
+    Json(req): Json<ReportConfessionRequest>,
+) -> AppResult<Json<ReportResponse>> {
+    let reason = validate_report_reason(&req.reason)?;
+
+    let title: Option<String> = sqlx::query_scalar(
+        "SELECT COALESCE(NULLIF(TRIM(confession_title), ''), '#' || number::text) FROM confessions WHERE id = $1",
+    )
+    .bind(confession_id)
+    .fetch_optional(&state.db)
+    .await?;
+
+    let Some(title) = title else {
+        return Err(AppError::NotFound("Confession not found.".to_string()));
+    };
+
+    let resp = submit_content_report(
+        &state,
+        auth.user_id,
+        confession_id,
+        true,
+        &title,
+        reason,
+        req.details.as_deref(),
+    )
+    .await?;
+
+    Ok(Json(resp))
 }
 
 #[derive(Debug, Deserialize)]

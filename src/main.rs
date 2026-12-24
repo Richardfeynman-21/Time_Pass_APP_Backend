@@ -24,7 +24,10 @@ use serde_json::{json, Value};
 use sqlx::postgres::PgPoolOptions;
 use tokio::sync::{Notify, Semaphore};
 use tower_http::{
-    compression::CompressionLayer,
+    compression::{
+        predicate::{DefaultPredicate, NotForContentType, Predicate},
+        CompressionLayer,
+    },
     cors::{Any, CorsLayer},
     trace::{DefaultMakeSpan, DefaultOnFailure, DefaultOnRequest, DefaultOnResponse, TraceLayer},
 };
@@ -32,7 +35,7 @@ use tracing::Level;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 use crate::{
-    cache::{HotCache, PriorityEventsStore},
+    cache::{HotCache, PriorityEventsStore, ReportRateLimiter},
     config::Config,
     modules::notifications::{
         email::ResendEmailSender, fcm::FcmClient, worker::spawn_notification_worker,
@@ -98,6 +101,7 @@ async fn main() -> anyhow::Result<()> {
         email_sender,
         hot_cache: Arc::new(HotCache::new()),
         priority_events: Arc::new(PriorityEventsStore::new()),
+        report_rate_limiter: Arc::new(ReportRateLimiter::new()),
     };
 
     spawn_notification_worker(state.clone());
@@ -127,7 +131,11 @@ async fn main() -> anyhow::Result<()> {
         )
         .nest("/api/v1", api_v1)
         .layer(DefaultBodyLimit::max(12 * 1024 * 1024))
-        .layer(CompressionLayer::new())
+        .layer(
+            CompressionLayer::new().compress_when(
+                DefaultPredicate::new().and(NotForContentType::const_new("application/zip")),
+            ),
+        )
         .layer(
             TraceLayer::new_for_http()
                 .make_span_with(DefaultMakeSpan::new().level(Level::INFO))

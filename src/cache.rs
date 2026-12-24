@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use dashmap::DashMap;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
@@ -18,6 +19,88 @@ use crate::{
 };
 
 pub const MAX_PRIORITY_EVENTS: usize = 3;
+pub const REPORTS_PER_HOUR_LIMIT: usize = 5;
+pub const REPORTS_PER_DAY_LIMIT: usize = 15;
+const REPORT_HOUR_WINDOW: Duration = Duration::from_secs(60 * 60);
+const REPORT_DAY_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
+
+fn format_retry_wait(remaining: Duration) -> String {
+    let secs = remaining.as_secs().max(60);
+    let mins = (secs + 59) / 60;
+    let hours = mins / 60;
+    let rem_mins = mins % 60;
+    if hours > 0 && rem_mins > 0 {
+        format!("{hours}h {rem_mins}m")
+    } else if hours > 0 {
+        format!("{hours}h")
+    } else {
+        format!("{rem_mins}m")
+    }
+}
+
+/// Thread-safe, in-memory sliding-window rate limiter shared across all report
+/// endpoints (5/hr and 15/24h per account). Expired entries are pruned on write
+/// and periodically by the background cleanup worker.
+pub struct ReportRateLimiter {
+    entries: DashMap<Uuid, Vec<Instant>>,
+}
+
+impl ReportRateLimiter {
+    pub fn new() -> Self {
+        Self {
+            entries: DashMap::new(),
+        }
+    }
+
+    pub fn check_and_record(&self, user_id: Uuid) -> AppResult<()> {
+        self.check_and_record_at(user_id, Instant::now())
+    }
+
+    fn check_and_record_at(&self, user_id: Uuid, now: Instant) -> AppResult<()> {
+        let mut entry = self.entries.entry(user_id).or_default();
+        let timestamps = entry.value_mut();
+        timestamps.retain(|&ts| now.saturating_duration_since(ts) < REPORT_DAY_WINDOW);
+
+        if timestamps.len() >= REPORTS_PER_DAY_LIMIT {
+            let oldest = timestamps[0];
+            let remaining = REPORT_DAY_WINDOW.saturating_sub(now.saturating_duration_since(oldest));
+            let wait = format_retry_wait(remaining);
+            return Err(AppError::RateLimited(format!(
+                "Daily report limit ({REPORTS_PER_DAY_LIMIT}) reached. Try again in {wait}."
+            )));
+        }
+
+        let in_hour_start = timestamps
+            .iter()
+            .position(|&ts| now.saturating_duration_since(ts) < REPORT_HOUR_WINDOW);
+        if let Some(start_idx) = in_hour_start {
+            let in_hour_count = timestamps.len() - start_idx;
+            if in_hour_count >= REPORTS_PER_HOUR_LIMIT {
+                let oldest = timestamps[start_idx];
+                let remaining =
+                    REPORT_HOUR_WINDOW.saturating_sub(now.saturating_duration_since(oldest));
+                let wait = format_retry_wait(remaining);
+                return Err(AppError::RateLimited(format!(
+                    "Hourly report limit ({REPORTS_PER_HOUR_LIMIT}) reached. Try again in {wait}."
+                )));
+            }
+        }
+
+        timestamps.push(now);
+        Ok(())
+    }
+
+    pub fn purge_expired(&self) {
+        self.purge_expired_at(Instant::now());
+    }
+
+    fn purge_expired_at(&self, now: Instant) {
+        self.entries.retain(|_, timestamps| {
+            timestamps.retain(|&ts| now.saturating_duration_since(ts) < REPORT_DAY_WINDOW);
+            !timestamps.is_empty()
+        });
+    }
+}
 
 /// Thread-safe, strictly bounded in-RAM list of prioritized campus event IDs (preserving order).
 pub struct PriorityEventsStore {
@@ -373,5 +456,60 @@ mod tests {
         let cleared = store.set(vec![]).unwrap();
         assert!(cleared.is_empty());
         assert!(store.get().is_empty());
+    }
+
+    #[test]
+    fn report_rate_limiter_enforces_hourly_daily_caps_and_purges() {
+        let limiter = ReportRateLimiter::new();
+        let user_id = Uuid::new_v4();
+        let other_user = Uuid::new_v4();
+        let base = Instant::now();
+
+        // 5 reports within the first hour are allowed.
+        for i in 0..REPORTS_PER_HOUR_LIMIT {
+            let ts = base + Duration::from_secs((i as u64) * 60);
+            assert!(limiter.check_and_record_at(user_id, ts).is_ok());
+        }
+
+        // 6th report in the same hour is blocked with hourly limit message.
+        match limiter.check_and_record_at(user_id, base + Duration::from_secs(10 * 60)) {
+            Err(AppError::RateLimited(msg)) => {
+                assert!(msg.contains("Hourly report limit (5)"), "unexpected msg: {msg}");
+            }
+            other => panic!("expected hourly RateLimited, got {other:?}"),
+        }
+
+        // Another user is unaffected.
+        assert!(limiter
+            .check_and_record_at(other_user, base + Duration::from_secs(10 * 60))
+            .is_ok());
+
+        // 5 more after 2h and 5 more after 4h reach 15 total in 24h.
+        for i in 0..5 {
+            let ts = base + Duration::from_secs(2 * 3600 + (i as u64) * 60);
+            assert!(limiter.check_and_record_at(user_id, ts).is_ok());
+        }
+        for i in 0..5 {
+            let ts = base + Duration::from_secs(4 * 3600 + (i as u64) * 60);
+            assert!(limiter.check_and_record_at(user_id, ts).is_ok());
+        }
+
+        // 16th report within 24h is blocked with daily limit message.
+        match limiter.check_and_record_at(user_id, base + Duration::from_secs(6 * 3600)) {
+            Err(AppError::RateLimited(msg)) => {
+                assert!(msg.contains("Daily report limit (15)"), "unexpected msg: {msg}");
+            }
+            other => panic!("expected daily RateLimited, got {other:?}"),
+        }
+
+        // After 24h+, purge removes expired entries and reporting is allowed again.
+        let next_day = base + Duration::from_secs(24 * 3600 + 5 * 60);
+        limiter.purge_expired_at(next_day);
+        assert!(limiter.entries.contains_key(&user_id));
+        assert!(limiter.check_and_record_at(user_id, next_day).is_ok());
+
+        let way_later = base + Duration::from_secs(48 * 3600 + 10 * 60);
+        limiter.purge_expired_at(way_later);
+        assert!(limiter.entries.is_empty());
     }
 }

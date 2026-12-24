@@ -1459,8 +1459,117 @@ struct ReportPostRequest {
 }
 
 #[derive(Debug, Serialize)]
-struct ReportResponse {
-    reported: bool,
+pub struct ReportResponse {
+    pub reported: bool,
+}
+
+pub fn validate_report_reason(raw: &str) -> AppResult<&'static str> {
+    match raw.trim() {
+        "harassment" => Ok("harassment"),
+        "doxxing" => Ok("doxxing"),
+        "spam" => Ok("spam"),
+        "other" => Ok("other"),
+        _ => Err(AppError::validation_field(
+            "reason",
+            "reason must be harassment, doxxing, spam, or other.",
+        )),
+    }
+}
+
+pub async fn submit_content_report(
+    state: &AppState,
+    reporter_id: Uuid,
+    content_id: Uuid,
+    is_confession: bool,
+    content_title: &str,
+    reason: &str,
+    details: Option<&str>,
+) -> AppResult<ReportResponse> {
+    let clean_details = details.map(str::trim).filter(|s| !s.is_empty());
+
+    state.report_rate_limiter.check_and_record(reporter_id)?;
+
+    let mut tx = state.db.begin().await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO moderation_reports (target_type, target_id, reporter_id, reason, details)
+        VALUES ('post', $1, $2, $3, $4)
+        ON CONFLICT (target_type, target_id, reporter_id) WHERE target_type IN ('post', 'user')
+        DO UPDATE SET reason = EXCLUDED.reason, details = EXCLUDED.details
+        "#,
+    )
+    .bind(content_id)
+    .bind(reporter_id)
+    .bind(reason)
+    .bind(clean_details)
+    .execute(&mut *tx)
+    .await?;
+
+    let distinct_reports: i64 = sqlx::query_scalar(
+        "SELECT COUNT(DISTINCT reporter_id) FROM moderation_reports WHERE target_type = 'post' AND target_id = $1",
+    )
+    .bind(content_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let mut auto_hidden = false;
+    if distinct_reports >= 3 {
+        if is_confession {
+            sqlx::query("UPDATE confessions SET is_hidden = TRUE WHERE id = $1")
+                .bind(content_id)
+                .execute(&mut *tx)
+                .await?;
+        } else {
+            sqlx::query("UPDATE posts SET is_hidden = TRUE WHERE id = $1")
+                .bind(content_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        auto_hidden = true;
+    }
+
+    tx.commit().await?;
+
+    if auto_hidden {
+        if is_confession {
+            state.hot_cache.invalidate_confessions();
+        }
+        state.hot_cache.invalidate_feeds();
+        state.hot_cache.invalidate_discovery();
+    }
+
+    let is_urgent = auto_hidden || reason == "doxxing" || reason == "harassment";
+    let prefix = if is_urgent { "[URGENT]" } else { "[Alert]" };
+    let label = if is_confession { "Confession" } else { "Post" };
+    let subject = if auto_hidden {
+        format!("{prefix} {label} Auto-Hidden ({distinct_reports} reports): {content_id}")
+    } else {
+        format!("{prefix} {label} Reported ({reason}): {content_id}")
+    };
+
+    enqueue_admin_alert(
+        &state.db,
+        &state.config,
+        &state.notif_notify,
+        "post_report",
+        Some(&format!("post_report:{content_id}:{auto_hidden}")),
+        &subject,
+        &format!(
+            "{label} ID: {content_id}\nTitle: {content_title}\nReason: {reason}\nDistinct Reports: {distinct_reports}\nAuto-hidden: {auto_hidden}\nDetails: {}",
+            clean_details.unwrap_or("None")
+        ),
+        json!({
+            "post_id": content_id,
+            "is_confession": is_confession,
+            "reason": reason,
+            "distinct_reports": distinct_reports,
+            "auto_hidden": auto_hidden,
+        }),
+    )
+    .await?;
+
+    Ok(ReportResponse { reported: true })
 }
 
 async fn report_post(
@@ -1469,15 +1578,7 @@ async fn report_post(
     Path(post_id): Path<Uuid>,
     Json(req): Json<ReportPostRequest>,
 ) -> AppResult<Json<ReportResponse>> {
-    let reason = match req.reason.as_str() {
-        "harassment" | "doxxing" | "spam" | "other" => req.reason.as_str(),
-        _ => {
-            return Err(AppError::validation_field(
-                "reason",
-                "reason must be harassment, doxxing, spam, or other.",
-            ))
-        }
-    };
+    let reason = validate_report_reason(&req.reason)?;
 
     let (is_confession, post_title): (bool, String) =
         if let Some(title) = sqlx::query_scalar::<_, String>("SELECT title FROM posts WHERE id = $1")
@@ -1498,76 +1599,18 @@ async fn report_post(
             return Err(AppError::NotFound("Post not found.".to_string()));
         };
 
-    sqlx::query(
-        r#"
-        INSERT INTO moderation_reports (target_type, target_id, reporter_id, reason, details)
-        VALUES ('post', $1, $2, $3, $4)
-        ON CONFLICT (target_type, target_id, reporter_id) WHERE target_type IN ('post', 'user')
-        DO UPDATE SET reason = EXCLUDED.reason, details = EXCLUDED.details
-        "#,
-    )
-    .bind(post_id)
-    .bind(auth.user_id)
-    .bind(reason)
-    .bind(req.details.as_deref().map(str::trim))
-    .execute(&state.db)
-    .await?;
-
-    let distinct_reports: i64 = sqlx::query_scalar(
-        "SELECT COUNT(DISTINCT reporter_id) FROM moderation_reports WHERE target_type = 'post' AND target_id = $1",
-    )
-    .bind(post_id)
-    .fetch_one(&state.db)
-    .await?;
-
-    let mut auto_hidden = false;
-    if distinct_reports >= 3 {
-        if is_confession {
-            sqlx::query("UPDATE confessions SET is_hidden = TRUE WHERE id = $1")
-                .bind(post_id)
-                .execute(&state.db)
-                .await?;
-            state.hot_cache.invalidate_confessions();
-        } else {
-            sqlx::query("UPDATE posts SET is_hidden = TRUE WHERE id = $1")
-                .bind(post_id)
-                .execute(&state.db)
-                .await?;
-        }
-        auto_hidden = true;
-        state.hot_cache.invalidate_feeds();
-        state.hot_cache.invalidate_discovery();
-    }
-
-    let is_urgent = auto_hidden || reason == "doxxing" || reason == "harassment";
-    let prefix = if is_urgent { "[URGENT]" } else { "[Alert]" };
-    let subject = if auto_hidden {
-        format!("{prefix} Post Auto-Hidden ({distinct_reports} reports): {post_id}")
-    } else {
-        format!("{prefix} Post Reported ({reason}): {post_id}")
-    };
-
-    enqueue_admin_alert(
-        &state.db,
-        &state.config,
-        &state.notif_notify,
-        "post_report",
-        Some(&format!("post_report:{post_id}:{auto_hidden}")),
-        &subject,
-        &format!(
-            "Post ID: {post_id}\nTitle: {post_title}\nReason: {reason}\nDistinct Reports: {distinct_reports}\nAuto-hidden: {auto_hidden}\nDetails: {}",
-            req.details.as_deref().unwrap_or("None")
-        ),
-        json!({
-            "post_id": post_id,
-            "reason": reason,
-            "distinct_reports": distinct_reports,
-            "auto_hidden": auto_hidden,
-        }),
+    let resp = submit_content_report(
+        &state,
+        auth.user_id,
+        post_id,
+        is_confession,
+        &post_title,
+        reason,
+        req.details.as_deref(),
     )
     .await?;
 
-    Ok(Json(ReportResponse { reported: true }))
+    Ok(Json(resp))
 }
 
 #[derive(Debug, Deserialize)]
@@ -2098,6 +2141,16 @@ mod tests {
         // Other author's row stays untouched.
         assert_eq!(page.rows[2].author_handle.as_deref(), Some("alice"));
         assert_eq!(page.rows[2].author_avatar_emoji.as_deref(), Some("🦊"));
+    }
+
+    #[test]
+    fn validate_report_reason_accepts_allowed_values_and_rejects_others() {
+        assert_eq!(validate_report_reason("harassment").unwrap(), "harassment");
+        assert_eq!(validate_report_reason(" doxxing ").unwrap(), "doxxing");
+        assert_eq!(validate_report_reason("spam").unwrap(), "spam");
+        assert_eq!(validate_report_reason("other").unwrap(), "other");
+        assert!(validate_report_reason("").is_err());
+        assert!(validate_report_reason("abuse").is_err());
     }
 
     #[test]

@@ -28,6 +28,7 @@ RUN useradd --system --create-home --uid 10001 trashly \
 
 COPY --from=builder /app/target/release/trashly-backend /usr/local/bin/trashly-backend
 COPY --from=builder /app/migrations /app/migrations
+COPY maps ./maps
 
 USER trashly
 EXPOSE 8000
