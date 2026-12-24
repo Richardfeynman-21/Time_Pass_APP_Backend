@@ -132,7 +132,7 @@
 | `GET /api/v1/campus/events` | Bearer | `?cursor=...&limit=20` | `{ "items": [CampusEventDto], "reminded_event_ids": [...], "priority_event_ids": [...], "next_cursor" }` |
 | `POST /api/v1/campus/events/{event_id}/reminder` | Bearer | Path: `event_id` | Increments `attendee_count` & schedules `fcm_push` job for `starts_at - 30m`; `{ "is_reminded": true, "attendee_count" }` |
 | `DELETE /api/v1/campus/events/{event_id}/reminder` | Bearer | Path: `event_id` | Decrements count & cancels pending `notification_jobs` row; `{ "is_reminded": false, "attendee_count" }` |
-| `GET /api/v1/campus/opportunities` | Bearer | `?cursor=...&limit=20` | `{ "items": [CampusOpportunityDto], "saved_opportunity_ids": [...], "next_cursor" }` (includes optional `description` & `image_url`) |
+| `GET /api/v1/campus/opportunities` | Bearer | `?cursor=...&limit=20` | `{ "items": [CampusOpportunityDto], "saved_opportunity_ids": [...], "next_cursor" }` (`stipend_or_perk`, `description`, and `image_url` are nullable) |
 | `POST /api/v1/campus/opportunities/{opportunity_id}/save` | Bearer | Path: `opportunity_id` | `{ "is_saved": true }` |
 | `DELETE /api/v1/campus/opportunities/{opportunity_id}/save` | Bearer | Path: `opportunity_id` | `{ "is_saved": false }` |
 | `POST /api/v1/campus/alumni/wishlist` | Bearer | — | Idempotent (one entry per account via `alumni_wishlist` PK); returns `200 OK`: `{ "is_on_wishlist": true }` |

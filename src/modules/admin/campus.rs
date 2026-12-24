@@ -526,7 +526,7 @@ pub struct AdminCampusOpportunityDto {
     pub role_title: String,
     pub type_badge: String,
     pub deadline: String,
-    pub stipend_or_perk: String,
+    pub stipend_or_perk: Option<String>,
     pub eligibility: String,
     pub description: Option<String>,
     pub image_url: Option<String>,
@@ -605,7 +605,8 @@ struct CreateOpportunityRequest {
     role_title: String,
     type_badge: String,
     deadline: String,
-    stipend_or_perk: String,
+    #[serde(default)]
+    stipend_or_perk: Option<String>,
     eligibility: String,
     #[serde(default)]
     description: Option<String>,
@@ -624,7 +625,7 @@ async fn create_opportunity(
     let role_title = require_non_empty(&req.role_title, "role_title")?;
     let type_badge = require_non_empty(&req.type_badge, "type_badge")?;
     let deadline = require_non_empty(&req.deadline, "deadline")?;
-    let stipend_or_perk = require_non_empty(&req.stipend_or_perk, "stipend_or_perk")?;
+    let stipend_or_perk = clean_optional(req.stipend_or_perk);
     let eligibility = require_non_empty(&req.eligibility, "eligibility")?;
     let description = clean_optional(req.description);
     let image_url = clean_optional(req.image_url);
@@ -744,10 +745,7 @@ async fn update_opportunity(
         Some(v) => require_non_empty(&v, "deadline")?,
         None => existing.deadline,
     };
-    let stipend_or_perk = match req.stipend_or_perk {
-        Some(v) => require_non_empty(&v, "stipend_or_perk")?,
-        None => existing.stipend_or_perk,
-    };
+    let stipend_or_perk = merge_nullable_string(req.stipend_or_perk, existing.stipend_or_perk);
     let eligibility = match req.eligibility {
         Some(v) => require_non_empty(&v, "eligibility")?,
         None => existing.eligibility,

@@ -19,6 +19,9 @@
 /storage/
 *.log
 
+# Map bundle archives (keep manifests tracked, store .zip files outside git)
+*.zip
+
 # TLS / Certbot runtime state
 /certbot/
 
