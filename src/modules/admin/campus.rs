@@ -47,6 +47,10 @@ pub fn router() -> Router<AppState> {
                 .patch(update_opportunity)
                 .delete(delete_opportunity),
         )
+        .route(
+            "/admin/campus/opportunities/{opportunity_id}/image",
+            post(upload_opportunity_image),
+        )
         .route("/admin/media/upload", post(upload_admin_image))
         .route("/admin/media/presign", post(presign_admin_image))
 }
@@ -524,6 +528,8 @@ pub struct AdminCampusOpportunityDto {
     pub deadline: String,
     pub stipend_or_perk: String,
     pub eligibility: String,
+    pub description: Option<String>,
+    pub image_url: Option<String>,
     pub is_verified: bool,
     pub saved_count: i64,
     pub created_at: DateTime<Utc>,
@@ -552,11 +558,11 @@ async fn list_opportunities(
         r#"
         SELECT
             o.id, o.organization, o.role_title, o.type_badge, o.deadline,
-            o.stipend_or_perk, o.eligibility, o.is_verified,
+            o.stipend_or_perk, o.eligibility, o.description, o.image_url, o.is_verified,
             (SELECT COUNT(*)::bigint FROM saved_opportunities so WHERE so.opportunity_id = o.id) AS saved_count,
             o.created_at
         FROM campus_opportunities o
-        WHERE ($1::text IS NULL OR o.organization ILIKE $1 OR o.role_title ILIKE $1 OR o.type_badge ILIKE $1)
+        WHERE ($1::text IS NULL OR o.organization ILIKE $1 OR o.role_title ILIKE $1 OR o.type_badge ILIKE $1 OR o.description ILIKE $1)
           AND (NOT $2 OR (o.created_at, o.id) < ($3, $4))
         ORDER BY o.created_at DESC, o.id DESC
         LIMIT $5
@@ -601,6 +607,10 @@ struct CreateOpportunityRequest {
     deadline: String,
     stipend_or_perk: String,
     eligibility: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    image_url: Option<String>,
     #[serde(default = "default_true")]
     is_verified: bool,
 }
@@ -616,17 +626,19 @@ async fn create_opportunity(
     let deadline = require_non_empty(&req.deadline, "deadline")?;
     let stipend_or_perk = require_non_empty(&req.stipend_or_perk, "stipend_or_perk")?;
     let eligibility = require_non_empty(&req.eligibility, "eligibility")?;
+    let description = clean_optional(req.description);
+    let image_url = clean_optional(req.image_url);
 
     let opp: AdminCampusOpportunityDto = sqlx::query_as(
         r#"
         INSERT INTO campus_opportunities (
             organization, role_title, type_badge, deadline,
-            stipend_or_perk, eligibility, is_verified
+            stipend_or_perk, eligibility, description, image_url, is_verified
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
         RETURNING
             id, organization, role_title, type_badge, deadline,
-            stipend_or_perk, eligibility, is_verified,
+            stipend_or_perk, eligibility, description, image_url, is_verified,
             0::bigint AS saved_count, created_at
         "#,
     )
@@ -636,9 +648,13 @@ async fn create_opportunity(
     .bind(&deadline)
     .bind(&stipend_or_perk)
     .bind(&eligibility)
+    .bind(&description)
+    .bind(&image_url)
     .bind(req.is_verified)
     .fetch_one(&state.db)
     .await?;
+
+    mark_admin_media_attached(&state.db, &[image_url.as_deref()]).await;
 
     record_audit_log(
         &state.db,
@@ -662,7 +678,7 @@ async fn get_opportunity(
         r#"
         SELECT
             o.id, o.organization, o.role_title, o.type_badge, o.deadline,
-            o.stipend_or_perk, o.eligibility, o.is_verified,
+            o.stipend_or_perk, o.eligibility, o.description, o.image_url, o.is_verified,
             (SELECT COUNT(*)::bigint FROM saved_opportunities so WHERE so.opportunity_id = o.id) AS saved_count,
             o.created_at
         FROM campus_opportunities o
@@ -685,6 +701,8 @@ struct UpdateOpportunityRequest {
     deadline: Option<String>,
     stipend_or_perk: Option<String>,
     eligibility: Option<String>,
+    description: Option<String>,
+    image_url: Option<String>,
     is_verified: Option<bool>,
 }
 
@@ -698,7 +716,7 @@ async fn update_opportunity(
         r#"
         SELECT
             o.id, o.organization, o.role_title, o.type_badge, o.deadline,
-            o.stipend_or_perk, o.eligibility, o.is_verified,
+            o.stipend_or_perk, o.eligibility, o.description, o.image_url, o.is_verified,
             (SELECT COUNT(*)::bigint FROM saved_opportunities so WHERE so.opportunity_id = o.id) AS saved_count,
             o.created_at
         FROM campus_opportunities o
@@ -734,6 +752,8 @@ async fn update_opportunity(
         Some(v) => require_non_empty(&v, "eligibility")?,
         None => existing.eligibility,
     };
+    let description = merge_nullable_string(req.description, existing.description);
+    let image_url = merge_nullable_string(req.image_url, existing.image_url);
     let is_verified = req.is_verified.unwrap_or(existing.is_verified);
 
     let updated: AdminCampusOpportunityDto = sqlx::query_as(
@@ -745,11 +765,13 @@ async fn update_opportunity(
             deadline = $5,
             stipend_or_perk = $6,
             eligibility = $7,
-            is_verified = $8
+            description = $8,
+            image_url = $9,
+            is_verified = $10
         WHERE id = $1
         RETURNING
             id, organization, role_title, type_badge, deadline,
-            stipend_or_perk, eligibility, is_verified,
+            stipend_or_perk, eligibility, description, image_url, is_verified,
             (SELECT COUNT(*)::bigint FROM saved_opportunities so WHERE so.opportunity_id = campus_opportunities.id) AS saved_count,
             created_at
         "#,
@@ -761,9 +783,13 @@ async fn update_opportunity(
     .bind(&deadline)
     .bind(&stipend_or_perk)
     .bind(&eligibility)
+    .bind(&description)
+    .bind(&image_url)
     .bind(is_verified)
     .fetch_one(&state.db)
     .await?;
+
+    mark_admin_media_attached(&state.db, &[image_url.as_deref()]).await;
 
     record_audit_log(
         &state.db,
@@ -813,12 +839,83 @@ struct AdminMediaUploadResponse {
     public_url: String,
 }
 
+#[derive(Debug, Serialize)]
+struct OpportunityImageUploadResponse {
+    media_id: String,
+    public_url: String,
+    opportunity: AdminCampusOpportunityDto,
+}
+
+async fn upload_opportunity_image(
+    admin: AdminUser,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(opportunity_id): Path<Uuid>,
+    multipart: Multipart,
+) -> AppResult<Json<OpportunityImageUploadResponse>> {
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM campus_opportunities WHERE id = $1)")
+            .bind(opportunity_id)
+            .fetch_one(&state.db)
+            .await?;
+    if !exists {
+        return Err(AppError::NotFound(
+            "Campus opportunity not found.".to_string(),
+        ));
+    }
+
+    let uploaded = store_admin_image(&state, admin.admin_id, &headers, multipart).await?;
+
+    let opportunity: AdminCampusOpportunityDto = sqlx::query_as(
+        r#"
+        UPDATE campus_opportunities
+        SET image_url = $2
+        WHERE id = $1
+        RETURNING
+            id, organization, role_title, type_badge, deadline,
+            stipend_or_perk, eligibility, description, image_url, is_verified,
+            (SELECT COUNT(*)::bigint FROM saved_opportunities so WHERE so.opportunity_id = campus_opportunities.id) AS saved_count,
+            created_at
+        "#,
+    )
+    .bind(opportunity_id)
+    .bind(&uploaded.public_url)
+    .fetch_one(&state.db)
+    .await?;
+
+    record_audit_log(
+        &state.db,
+        admin.admin_id,
+        "campus_opportunity.upload_image",
+        "campus_opportunity",
+        &opportunity_id.to_string(),
+        json!({ "media_id": uploaded.media_id, "image_url": uploaded.public_url }),
+    )
+    .await;
+
+    Ok(Json(OpportunityImageUploadResponse {
+        media_id: uploaded.media_id,
+        public_url: uploaded.public_url,
+        opportunity,
+    }))
+}
+
 async fn upload_admin_image(
     admin: AdminUser,
     State(state): State<AppState>,
     headers: HeaderMap,
-    mut multipart: Multipart,
+    multipart: Multipart,
 ) -> AppResult<(StatusCode, Json<AdminMediaUploadResponse>)> {
+    let uploaded = store_admin_image(&state, admin.admin_id, &headers, multipart).await?;
+    Ok((StatusCode::CREATED, Json(uploaded)))
+}
+
+async fn store_admin_image(
+    state: &AppState,
+    admin_id: Uuid,
+    headers: &HeaderMap,
+    mut multipart: Multipart,
+) -> AppResult<AdminMediaUploadResponse> {
     let mut file_bytes: Option<Vec<u8>> = None;
 
     while let Some(field) = multipart
@@ -857,7 +954,7 @@ async fn upload_admin_image(
     let size_bytes = bytes.len() as i64;
 
     let public_url = if state.config.is_s3_configured() {
-        let url = build_public_url(&state, &r2_key);
+        let url = build_public_url(state, &r2_key);
         state
             .s3
             .put_object()
@@ -871,7 +968,7 @@ async fn upload_admin_image(
         url
     } else {
         write_local_media_file(&state.config.local_media_dir, &r2_key, &bytes).await?;
-        let base_url = resolve_server_base_url(&state, &headers);
+        let base_url = resolve_server_base_url(state, headers);
         format!("{base_url}/api/v1/media/files/{media_id}")
     };
 
@@ -884,7 +981,7 @@ async fn upload_admin_image(
         "#,
     )
     .bind(&media_id)
-    .bind(admin.admin_id)
+    .bind(admin_id)
     .bind(&r2_key)
     .bind(&public_url)
     .bind(content_type)
@@ -892,13 +989,10 @@ async fn upload_admin_image(
     .execute(&state.db)
     .await?;
 
-    Ok((
-        StatusCode::CREATED,
-        Json(AdminMediaUploadResponse {
-            media_id,
-            public_url,
-        }),
-    ))
+    Ok(AdminMediaUploadResponse {
+        media_id,
+        public_url,
+    })
 }
 
 #[derive(Debug, Deserialize)]

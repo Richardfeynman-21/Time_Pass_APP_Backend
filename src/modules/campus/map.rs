@@ -32,8 +32,8 @@ use crate::{
 
 const DEFAULT_BUNDLE_ID: &str = "nitw_campus_map";
 const DEFAULT_CAMPUS_NAME: &str = "NIT Warangal";
-const DEFAULT_RENDER_FORMAT: &str = "pmtiles";
-const DEFAULT_ENTRY_FILE: &str = "campus.pmtiles";
+const DEFAULT_RENDER_FORMAT: &str = "geojson";
+const DEFAULT_ENTRY_FILE: &str = "campus_layers.geojson";
 const DEFAULT_STYLE_FILE: &str = "style.json";
 const DEFAULT_MIN_APP_VERSION: &str = "1.0.0";
 const MANIFEST_FILENAME: &str = "manifest.json";
@@ -67,10 +67,10 @@ pub struct MapBounds {
 impl Default for MapBounds {
     fn default() -> Self {
         Self {
-            north: 17.98894,
-            south: 17.97794,
-            east: 79.53745,
-            west: 79.52632,
+            north: 18.016661,
+            south: 17.960446,
+            east: 79.559875,
+            west: 79.515247,
         }
     }
 }
@@ -84,8 +84,8 @@ pub struct MapCenter {
 impl Default for MapCenter {
     fn default() -> Self {
         Self {
-            lat: 17.98344,
-            lng: 79.531885,
+            lat: 17.988554,
+            lng: 79.537561,
         }
     }
 }
@@ -875,5 +875,23 @@ mod tests {
             resp.headers().get(header::CONTENT_RANGE).unwrap(),
             &format!("bytes */{}", payload.len())
         );
+    }
+
+    #[tokio::test]
+    async fn repo_maps_manifest_matches_campus_map_v1_zip() {
+        let maps_dir = Path::new("./maps");
+        let manifest_path = maps_dir.join(MANIFEST_FILENAME);
+        let zip_path = maps_dir.join("campus_map_v1.zip");
+        if !manifest_path.exists() || !zip_path.exists() {
+            return;
+        }
+
+        let expected: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+        let resolved = resolve_latest_manifest(maps_dir).await.unwrap();
+        let actual = serde_json::to_value(&resolved).unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(resolved.render_format, "geojson");
+        assert_eq!(resolved.entry_file, "campus_layers.geojson");
     }
 }

@@ -1,18 +1,30 @@
 {
   "bundle_id": "nitw_campus_map",
+  "version": 1,
   "campus_name": "NIT Warangal",
-  "render_format": "pmtiles",
-  "entry_file": "campus.pmtiles",
+  "render_format": "geojson",
+  "entry_file": "campus_layers.geojson",
   "style_file": "style.json",
+  "download_url": "/campus/map/bundle?version=1",
+  "requires_auth": true,
+  "size_bytes": 314860,
+  "sha256": "be0ebfae63d23a49880d5a5641936bc7ae18ee794d889d570429d3ac0776a4ae",
+  "updated_at": "2026-12-24T14:47:33Z",
   "min_app_version": "1.0.0",
   "bounds": {
-    "north": 17.98894,
-    "south": 17.97794,
-    "east": 79.53745,
-    "west": 79.52632
+    "north": 18.016661,
+    "south": 17.960446,
+    "east": 79.559875,
+    "west": 79.515247
   },
   "center": {
-    "lat": 17.98344,
-    "lng": 79.531885
+    "lat": 17.988554,
+    "lng": 79.537561
+  },
+  "file_checksums": {
+    "campus_layers.geojson": "cb23bd8a3fabfb3895c4492fb80035a270425b5446ec738c55d7f0f44a42d42e",
+    "style.json": "0c443d9e2debf35ea156da3d443ff4bef6d196bbd0da2043fd3064945243dc20",
+    "venues.json": "96c033d6844e9e57455d7d16aee49f0cea07cfff1ebcb84f28ea29d50c35258f",
+    "graph.json": "08a4682fb5bb7c1e068e94c21962b9ee99be993dc787de415c31be6f8cd28e55"
   }
 }

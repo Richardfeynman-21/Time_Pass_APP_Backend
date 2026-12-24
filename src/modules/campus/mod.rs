@@ -313,6 +313,8 @@ struct OpportunityRow {
     deadline: String,
     stipend_or_perk: String,
     eligibility: String,
+    description: Option<String>,
+    image_url: Option<String>,
     is_verified: bool,
     created_at: DateTime<Utc>,
 }
@@ -326,6 +328,8 @@ struct CampusOpportunityDto {
     deadline: String,
     stipend_or_perk: String,
     eligibility: String,
+    description: Option<String>,
+    image_url: Option<String>,
     is_verified: bool,
 }
 
@@ -351,7 +355,7 @@ async fn list_opportunities(
 
     let rows: Vec<OpportunityRow> = sqlx::query_as(
         r#"
-        SELECT id, organization, role_title, type_badge, deadline, stipend_or_perk, eligibility, is_verified, created_at
+        SELECT id, organization, role_title, type_badge, deadline, stipend_or_perk, eligibility, description, image_url, is_verified, created_at
         FROM campus_opportunities
         WHERE (NOT $1 OR (created_at, id) < ($2, $3))
         ORDER BY created_at DESC, id DESC
@@ -399,6 +403,8 @@ async fn list_opportunities(
             deadline: o.deadline,
             stipend_or_perk: o.stipend_or_perk,
             eligibility: o.eligibility,
+            description: o.description,
+            image_url: o.image_url,
             is_verified: o.is_verified,
         })
         .collect();
